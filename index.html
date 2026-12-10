@@ -288,6 +288,28 @@
       </h2>
       <div id="outOfTolList" class="space-y-1.5 max-h-[350px] overflow-y-auto text-xs pr-1"></div>
     </section>
+
+    <div class="divider"></div>
+
+    <!-- AI 偏差分析助手 -->
+    <section class="glass-card rounded-2xl p-4 shadow-sm">
+      <h2 class="text-sm font-bold text-slate-700 mb-2 flex items-center gap-2">
+        <span class="w-1 h-4 bg-violet-500 rounded-full"></span>AI 偏差分析
+        <span id="aiStatus" class="ml-auto text-[10px] font-normal text-slate-400">本地规则分析（数据不出浏览器）</span>
+      </h2>
+      <div id="aiMessages" class="space-y-2 max-h-[240px] overflow-y-auto pr-1 mb-2"></div>
+      <div class="flex flex-wrap gap-1.5 mb-2">
+        <button data-ai-quick="整体概况如何？" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] hover:bg-slate-200 transition">整体概况</button>
+        <button data-ai-quick="超差主要集中在哪个方向？" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] hover:bg-slate-200 transition">偏差方向</button>
+        <button data-ai-quick="这些超差可能是什么原因？" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] hover:bg-slate-200 transition">可能原因</button>
+        <button data-ai-quick="给出改进建议" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] hover:bg-slate-200 transition">改进建议</button>
+      </div>
+      <div class="flex gap-2">
+        <input id="aiInput" type="text" placeholder="提问，如：最大偏差点怎么处理？"
+          class="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 text-sm outline-none focus:border-blue-400">
+        <button id="aiSendBtn" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-500 to-indigo-600 text-white text-xs font-medium hover:shadow transition">发送</button>
+      </div>
+    </section>
   </aside>
 
   <!-- 右侧 3D 视口 -->
@@ -325,10 +347,11 @@
   </main>
 </div>
 
-<script src="core1.js?v=20261128f"></script>
-<script src="core2.js?v=20261128f"></script>
-<script src="viz.js?v=20261128f"></script>
-<script src="auth.js?v=20261128f"></script>
+<script src="core1.js?v=20261128g"></script>
+<script src="core2.js?v=20261128g"></script>
+<script src="viz.js?v=20261128g"></script>
+<script src="auth.js?v=20261128g"></script>
+<script src="ai.js?v=20261128g"></script>
 </body>
 </html>
 <!-- （注：内容由AI生成） -->
