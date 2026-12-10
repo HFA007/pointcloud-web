@@ -127,6 +127,29 @@ function buildAnalysisContext() {
     stats.maxTol = m.maxDev.tol;
   }
 
+  // ===== 按 X / Y / Z 轴分别汇总超差 =====
+  const axisSummary = {
+    X: { count: 0, sum: 0, avg: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxTol: 0, points: [] },
+    Y: { count: 0, sum: 0, avg: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxTol: 0, points: [] },
+    Z: { count: 0, sum: 0, avg: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxTol: 0, points: [] }
+  };
+  rows.forEach(r => {
+    r.devs.forEach(d => {
+      const a = axisSummary[d.axis];
+      a.count++;
+      a.sum += d.v;
+      if (d.v > 0) a.pos++; else if (d.v < 0) a.neg++;
+      a.points.push(`${r.p.name}(${d.v >= 0 ? '+' : ''}${d.v.toFixed(3)})`);
+      if (Math.abs(d.v) > Math.abs(a.maxValue)) {
+        a.maxName = r.p.name; a.maxValue = d.v; a.maxTol = d.tol;
+      }
+    });
+  });
+  ['X', 'Y', 'Z'].forEach(k => {
+    const a = axisSummary[k];
+    a.avg = a.count ? a.sum / a.count : 0;
+  });
+
   // ===== 矢量空间方向分析（不依赖模型） =====
   const surf = getModelSurface();
   const model = {
@@ -227,32 +250,55 @@ function buildAnalysisContext() {
       `向外 ${norm.outward} 点，向内 ${norm.inward} 点，中性 ${norm.neutral} 点；法向主导 ${norm.normalDominant} 点，切向滑移主导 ${norm.tangentDominant} 点。`
     : '型面分解：模型未提供表面法线，仅做轴向与径向近似。';
 
+  const axisText = ['X', 'Y', 'Z'].map(k => {
+    const a = axisSummary[k];
+    if (!a.count) return `${k} 轴：无超差`;
+    const bias = Math.abs(a.avg) >= 0.05 ? (a.avg > 0 ? '偏正' : '偏负') : '接近0';
+    const rep = a.points.slice(0, 8).join('、');
+    return `${k} 轴：超差 ${a.count} 个，平均偏差 ${a.avg >= 0 ? '+' : ''}${a.avg.toFixed(3)}（${bias}，正 ${a.pos}/负 ${a.neg}），最大 ${a.maxName}（${a.maxValue >= 0 ? '+' : ''}${a.maxValue.toFixed(3)}，±${a.maxTol}）；代表点：${rep}${a.points.length > 8 ? ' 等' + a.points.length + ' 点' : ''}`;
+  }).join('\n');
+
   const summary =
     `测点总数：${stats.total}；超差点：${stats.outCount}；不合格率：${stats.rate}%。\n` +
     `超差轴次数：X ${stats.axisOut.x}，Y ${stats.axisOut.y}，Z ${stats.axisOut.z}。\n` +
     `各轴平均偏差（带符号）：X ${stats.axisAvg.x}，Y ${stats.axisAvg.y}，Z ${stats.axisAvg.z}。\n` +
     `最大偏差：${stats.maxName || '-'}（${stats.maxAxis} 轴，${stats.maxValue} mm，公差 ±${stats.maxTol}）。\n` +
+    `分轴异常汇总：\n${axisText}\n` +
     modelText + '\n' + vecText + '\n' + normText + '\n' +
     `超差清单（最多列出前 20 条）：\n${listText || '无超差点'}`;
 
-  return { stats, rows, vec, norm, model, summary };
+  return { stats, rows, vec, norm, model, axisSummary, summary };
 }
 
 // ---------- 本地规则分析（mock）：结合矢量方向与模型型面给出结构化判断 ----------
 function mockReply(text, ctx) {
-  const s = ctx.stats, v = ctx.vec, nrm = ctx.norm, mdl = ctx.model;
+  const s = ctx.stats, v = ctx.vec, nrm = ctx.norm, mdl = ctx.model, ax = ctx.axisSummary;
   const q = (text || '').toLowerCase();
   const wantCause = /原因|为什么|怎么回事|超差|偏差大|分析/.test(q);
   const wantDir = /方向|集中|分布|哪边|偏在哪|趋势|矢量|朝向|法向|切向|滑移|胀|缩|模型/.test(q);
   const wantAdvice = /建议|改进|措施|怎么办|对策|怎么调|改善/.test(q);
-  const wantOverview = !wantCause && !wantDir && !wantAdvice;
+  const wantAxis = /x轴|y轴|z轴|分别|分轴|按轴|各轴|轴超差/.test(q);
+  const wantOverview = !wantCause && !wantDir && !wantAdvice && !wantAxis;
 
   const lines = [];
 
   // 概况
-  if (wantOverview || wantDir) {
+  if (wantOverview || wantDir || wantAxis) {
     lines.push(`【总体概况】当前共 ${s.total} 个测点，超差 ${s.outCount} 个，不合格率 ${s.rate}%。` +
       (s.maxName ? ` 偏差最大的是 ${s.maxName}（${s.maxAxis} 轴 ${s.maxValue} mm，公差 ±${s.maxTol}），建议优先复测确认。` : ' 目前没有超差点。'));
+  }
+
+  // 按 X / Y / Z 分轴总结
+  if (wantOverview || wantDir || wantAxis) {
+    const axisLines = ['X', 'Y', 'Z'].map(k => {
+      const a = ax[k];
+      if (!a.count) return `· ${k} 轴：无超差`;
+      const bias = Math.abs(a.avg) >= 0.05 ? (a.avg > 0 ? '偏正' : '偏负') : '接近 0';
+      const rep = a.points.slice(0, 6).join('、');
+      return `· ${k} 轴：超差 ${a.count} 个，平均偏差 ${a.avg >= 0 ? '+' : ''}${a.avg.toFixed(3)} mm（${bias}，正 ${a.pos}/负 ${a.neg}）；` +
+        `最大 ${a.maxName}（${a.maxValue >= 0 ? '+' : ''}${a.maxValue.toFixed(3)} mm，±${a.maxTol}）；代表点：${rep}${a.points.length > 6 ? ` 等 ${a.points.length} 点` : ''}`;
+    });
+    lines.push('【分轴异常总结】\n' + axisLines.join('\n'));
   }
 
   // 矢量方向（空间朝向 + 同向性）
