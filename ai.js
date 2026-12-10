@@ -11,14 +11,74 @@ const AI_CONFIG = {
   arkModel: '',
   arkApiKey: '',
   // 发给模型的角色设定
-  systemPrompt: '你是三坐标测量（CMM）质量分析助手。基于用户提供的测点名义/实测/公差/偏差数据回答，'
-    + '指出超差点、偏差方向与集中趋势，结合基准坐标系、装夹定位、热变形、加工余量、测量补偿等方面分析可能原因，'
+  systemPrompt: '你是三坐标测量（CMM）质量分析助手。基于用户提供的测点名义/实测/公差/偏差、偏差矢量方向与参考模型型面法向/切向分解结果回答，'
+    + '指出超差点、偏差集中方向（含法向胀缩、切向滑移）与矢量同向性，结合基准坐标系、装夹定位、热变形、加工余量、测量补偿、回弹等方面分析可能原因，'
     + '并给出可落地的改进建议。不要编造数据，数据不足时明确说明。'
 };
 
 let aiHistory = []; // 对话历史（仅当前页面会话内存，刷新即清空）
 
-// ---------- 测点摘要：从当前筛选结果生成结构化统计与超差清单 ----------
+// ---------- 参考模型表面采样（结合型面几何；模型不变时缓存） ----------
+let aiModelCache = { model: null, data: null };
+
+function getModelSurface() {
+  if (typeof THREE === 'undefined') return null;          // 无渲染环境（本地测试等）
+  if (typeof loadedModel === 'undefined' || !loadedModel) {
+    return { loaded: false, samples: [], meshes: 0, tris: 0, name: '', bbox: null };
+  }
+  if (aiModelCache.model === loadedModel && aiModelCache.data) return aiModelCache.data;
+
+  loadedModel.updateMatrixWorld(true);
+  const samples = [];
+  let meshes = 0, tris = 0;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+
+  loadedModel.traverse(o => {
+    if (!o.isMesh) return;
+    meshes++;
+    const pos = o.geometry && o.geometry.attributes.position;
+    if (!pos) return;
+    tris += Math.floor(pos.count / 3);
+    const nrm = o.geometry.attributes.normal;
+    const nm = new THREE.Matrix3().getNormalMatrix(o.matrixWorld);
+    const step = Math.max(1, Math.floor(pos.count / 3000)); // 采样到约 3000 点，保证查找速度
+    for (let i = 0; i < pos.count; i += step) {
+      const v = new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      let n = null;
+      if (nrm) n = new THREE.Vector3().fromBufferAttribute(nrm, i).applyMatrix3(nm).normalize();
+      samples.push({ pos: v, normal: n });
+      minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
+      minY = Math.min(minY, v.y); maxY = Math.max(maxY, v.y);
+      minZ = Math.min(minZ, v.z); maxZ = Math.max(maxZ, v.z);
+    }
+  });
+
+  const bbox = samples.length ? { minX, minY, minZ, maxX, maxY, maxZ } : null;
+  const data = {
+    loaded: true,
+    samples,
+    meshes,
+    tris,
+    name: (typeof modelName !== 'undefined' ? modelName : ''),
+    bbox
+  };
+  aiModelCache = { model: loadedModel, data };
+  return data;
+}
+
+function nearestSample(p, samples) {
+  let best = null, bd = Infinity;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    const dx = s.pos.x - p.nx, dy = s.pos.y - p.ny, dz = s.pos.z - p.nz;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+
+// ---------- 测点摘要：统计 + 矢量方向 + 模型型面分解 ----------
 function buildAnalysisContext() {
   const pts = (typeof getFilteredPoints === 'function') ? getFilteredPoints() : dataPoints.slice();
   const out = pts.filter(p => p.outX || p.outY || p.outZ);
@@ -67,27 +127,123 @@ function buildAnalysisContext() {
     stats.maxTol = m.maxDev.tol;
   }
 
+  // ===== 矢量空间方向分析（不依赖模型） =====
+  const surf = getModelSurface();
+  const model = {
+    loaded: !!(surf && surf.loaded),
+    name: surf ? surf.name : '',
+    meshes: surf ? surf.meshes : 0,
+    tris: surf ? surf.tris : 0,
+    bbox: surf ? surf.bbox : null
+  };
+
+  const center = (typeof dataCenter !== 'undefined') ? dataCenter : { x: 0, y: 0, z: 0 };
+  const vec = {
+    n: out.length,
+    avgLen: 0,
+    meanDir: { x: 0, y: 0, z: 0 },
+    mainAxis: '-',
+    mainSign: '',
+    coherence: 0,
+    radialOut: 0,
+    radialIn: 0
+  };
+  // 模型型面法向/切向分解
+  const norm = {
+    available: false,
+    avgNormal: 0,
+    outward: 0, inward: 0, neutral: 0,
+    normalDominant: 0, tangentDominant: 0,
+    details: []
+  };
+
+  let lenSum = 0, sxv = 0, syv = 0, szv = 0;
+  let sumU = { x: 0, y: 0, z: 0 };
+
+  out.forEach(p => {
+    const dx = p.dx, dy = p.dy, dz = p.dz;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    lenSum += len;
+    sxv += dx; syv += dy; szv += dz;
+    if (len > 1e-6) {
+      sumU.x += dx / len; sumU.y += dy / len; sumU.z += dz / len;
+    }
+    // 相对数据中心的径向分量（无模型时判断向外胀/向内缩的近似依据）
+    const rx = p.nx - center.x, ry = p.ny - center.y, rz = p.nz - center.z;
+    const rlen = Math.sqrt(rx * rx + ry * ry + rz * rz);
+    if (rlen > 1e-6) {
+      const dot = (dx * rx + dy * ry + dz * rz) / rlen;
+      if (dot > 0.02) vec.radialOut++; else if (dot < -0.02) vec.radialIn++;
+    }
+    // 模型型面法向分解
+    if (model.loaded && surf.samples.length) {
+      const near = nearestSample(p, surf.samples);
+      if (near && near.normal) {
+        const n = near.normal;
+        const dn = dx * n.x + dy * n.y + dz * n.z;
+        const dt = Math.sqrt(Math.max(0, len * len - dn * dn));
+        norm.avgNormal += dn;
+        if (dn > 0.02) norm.outward++; else if (dn < -0.02) norm.inward++; else norm.neutral++;
+        if (Math.abs(dn) >= dt) norm.normalDominant++; else norm.tangentDominant++;
+        norm.details.push({ name: p.name, dn, dt, len, outward: dn > 0 });
+      }
+    }
+  });
+
+  if (out.length) {
+    vec.avgLen = lenSum / out.length;
+    vec.meanDir = { x: sxv / out.length, y: syv / out.length, z: szv / out.length };
+    vec.coherence = Math.sqrt(sumU.x * sumU.x + sumU.y * sumU.y + sumU.z * sumU.z) / out.length;
+    const ax = [
+      ['X', Math.abs(vec.meanDir.x), Math.sign(vec.meanDir.x)],
+      ['Y', Math.abs(vec.meanDir.y), Math.sign(vec.meanDir.y)],
+      ['Z', Math.abs(vec.meanDir.z), Math.sign(vec.meanDir.z)]
+    ].sort((a, b) => b[1] - a[1]);
+    vec.mainAxis = ax[0][0];
+    vec.mainSign = ax[0][2] > 0 ? '正方向' : (ax[0][2] < 0 ? '负方向' : '');
+  }
+  if (norm.details.length) {
+    norm.available = true;
+    norm.avgNormal /= norm.details.length;
+  }
+
   const listText = rows.slice(0, 20).map(r => {
     const parts = r.devs.map(d => `${d.axis}${d.v >= 0 ? '+' : ''}${d.v.toFixed(3)}(±${d.tol})`);
     return `- ${r.p.name}：${parts.join('，')}`;
   }).join('\n');
+
+  const f3 = v => Number(v).toFixed(3);
+  const modelText = model.loaded
+    ? `参考模型：已载入「${model.name || '未命名'}」（${model.meshes} 个网格 / 约 ${model.tris.toLocaleString()} 三角面）。` +
+      (model.bbox ? `模型范围 X ${f3(model.bbox.minX)}~${f3(model.bbox.maxX)}，Y ${f3(model.bbox.minY)}~${f3(model.bbox.maxY)}，Z ${f3(model.bbox.minZ)}~${f3(model.bbox.maxZ)}。` : '')
+    : '参考模型：未载入 GLB 模型（法向/切向分解按坐标径向近似）。';
+
+  const vecText =
+    `超差矢量平均模长：${f3(vec.avgLen)} mm；平均偏差矢量：X ${f3(vec.meanDir.x)}，Y ${f3(vec.meanDir.y)}，Z ${f3(vec.meanDir.z)}；` +
+    `主朝向：${vec.mainAxis} 轴${vec.mainSign ? ' ' + vec.mainSign : ''}；矢量同向度：${f3(vec.coherence)}（1=完全同向，0=方向散乱）。`;
+
+  const normText = norm.available
+    ? `型面分解（基于模型表面法线）：平均法向偏差 ${f3(norm.avgNormal)} mm（+沿外法向/向外，-向内）；` +
+      `向外 ${norm.outward} 点，向内 ${norm.inward} 点，中性 ${norm.neutral} 点；法向主导 ${norm.normalDominant} 点，切向滑移主导 ${norm.tangentDominant} 点。`
+    : '型面分解：模型未提供表面法线，仅做轴向与径向近似。';
 
   const summary =
     `测点总数：${stats.total}；超差点：${stats.outCount}；不合格率：${stats.rate}%。\n` +
     `超差轴次数：X ${stats.axisOut.x}，Y ${stats.axisOut.y}，Z ${stats.axisOut.z}。\n` +
     `各轴平均偏差（带符号）：X ${stats.axisAvg.x}，Y ${stats.axisAvg.y}，Z ${stats.axisAvg.z}。\n` +
     `最大偏差：${stats.maxName || '-'}（${stats.maxAxis} 轴，${stats.maxValue} mm，公差 ±${stats.maxTol}）。\n` +
+    modelText + '\n' + vecText + '\n' + normText + '\n' +
     `超差清单（最多列出前 20 条）：\n${listText || '无超差点'}`;
 
-  return { stats, rows, summary };
+  return { stats, rows, vec, norm, model, summary };
 }
 
-// ---------- 本地规则分析（mock）：基于真实摘要给出结构化判断 ----------
+// ---------- 本地规则分析（mock）：结合矢量方向与模型型面给出结构化判断 ----------
 function mockReply(text, ctx) {
-  const s = ctx.stats;
+  const s = ctx.stats, v = ctx.vec, nrm = ctx.norm, mdl = ctx.model;
   const q = (text || '').toLowerCase();
   const wantCause = /原因|为什么|怎么回事|超差|偏差大|分析/.test(q);
-  const wantDir = /方向|集中|分布|哪边|偏在哪|趋势/.test(q);
+  const wantDir = /方向|集中|分布|哪边|偏在哪|趋势|矢量|朝向|法向|切向|滑移|胀|缩|模型/.test(q);
   const wantAdvice = /建议|改进|措施|怎么办|对策|怎么调|改善/.test(q);
   const wantOverview = !wantCause && !wantDir && !wantAdvice;
 
@@ -99,33 +255,59 @@ function mockReply(text, ctx) {
       (s.maxName ? ` 偏差最大的是 ${s.maxName}（${s.maxAxis} 轴 ${s.maxValue} mm，公差 ±${s.maxTol}），建议优先复测确认。` : ' 目前没有超差点。'));
   }
 
-  // 方向分布
-  if (wantOverview || wantDir) {
-    const order = [['X', s.axisOut.x], ['Y', s.axisOut.y], ['Z', s.axisOut.z]]
-      .sort((a, b) => b[1] - a[1]);
-    const main = order[0];
-    if (main[1] > 0) {
-      lines.push(`【偏差方向】超差主要集中在 ${main[0]} 轴（${main[1]} 次）；其次 ${order[1][0]} ${order[1][1]} 次、${order[2][0]} ${order[2][1]} 次。`);
-      const avg = s.axisAvg;
-      const bias = [];
-      if (Math.abs(avg.x) >= 0.05) bias.push(`X 整体${avg.x > 0 ? '偏正' : '偏负'}（均值 ${avg.x}）`);
-      if (Math.abs(avg.y) >= 0.05) bias.push(`Y 整体${avg.y > 0 ? '偏正' : '偏负'}（均值 ${avg.y}）`);
-      if (Math.abs(avg.z) >= 0.05) bias.push(`Z 整体${avg.z > 0 ? '偏正' : '偏负'}（均值 ${avg.z}）`);
-      if (bias.length) lines.push(`从平均偏差看，${bias.join('、')}，存在一定系统性偏置，而不只是个别点波动。`);
-      else lines.push(`各轴平均偏差接近 0，超差更像局部或随机波动。`);
+  // 矢量方向（空间朝向 + 同向性）
+  if ((wantOverview || wantDir) && v.n > 0) {
+    lines.push(`【矢量方向】超差矢量平均模长 ${v.avgLen.toFixed(3)} mm，平均朝向 ${v.mainAxis} 轴${v.mainSign ? ' ' + v.mainSign : ''}` +
+      `（平均偏差 X ${v.meanDir.x.toFixed(3)}，Y ${v.meanDir.y.toFixed(3)}，Z ${v.meanDir.z.toFixed(3)}）。`);
+    if (v.coherence >= 0.6) {
+      lines.push(`矢量同向度 ${v.coherence.toFixed(2)}，整体高度同向 → 更像系统性偏置（基准/对齐/装夹/热变形），而非个别点随机跳动。`);
+    } else if (v.coherence >= 0.3) {
+      lines.push(`矢量同向度 ${v.coherence.toFixed(2)}，存在部分同向趋势，同时夹杂局部波动，建议结合型面位置分区看。`);
     } else {
-      lines.push('【偏差方向】当前筛选范围内没有超差点。');
+      lines.push(`矢量同向度 ${v.coherence.toFixed(2)}，方向较散乱 → 更像局部或随机波动，需逐点结合型面位置排查。`);
+    }
+    if (v.radialOut || v.radialIn) lines.push(`相对工件中心：向外 ${v.radialOut} 点、向内 ${v.radialIn} 点。`);
+  } else if (wantDir) {
+    lines.push('【矢量方向】当前筛选范围内没有超差点。');
+  }
+
+  // 结合参考模型的型面法向/切向分解
+  if (wantOverview || wantDir || wantCause) {
+    if (nrm.available) {
+      lines.push(`【结合模型型面】依据载入的参考模型表面法线分解：平均法向偏差 ${nrm.avgNormal.toFixed(3)} mm，` +
+        `向外（材料超出型面）${nrm.outward} 点、向内（刺入/欠切）${nrm.inward} 点、中性 ${nrm.neutral} 点；` +
+        `法向胀缩主导 ${nrm.normalDominant} 点，切向滑移主导 ${nrm.tangentDominant} 点。`);
+      if (nrm.normalDominant >= nrm.tangentDominant) {
+        lines.push('型面偏差以法向胀缩为主：重点复核型面余量、夹紧外鼓、回弹与加工让刀。');
+      } else {
+        lines.push('型面偏差以切向滑移为主：重点复核定位面是否滑动、坐标系对齐与孔位/型面错位。');
+      }
+      if (nrm.outward > nrm.inward) lines.push('整体偏向外胀（材料偏多/尺寸偏大），关注余量偏大、胀形或压紧变形。');
+      else if (nrm.inward > nrm.outward) lines.push('整体偏向内缩（材料不足/尺寸偏小），关注欠切、材料回弹或磨损让刀。');
+    } else if (mdl.loaded) {
+      lines.push('【结合模型】已载入参考模型，但模型表面缺少法线信息，法向/切向分解未生效；建议从 CAD 导出带法线的 GLB（标准导出默认含法线）。');
+    } else {
+      lines.push('【结合模型】当前未载入参考 GLB 模型，以上方向判断是按坐标径向近似；载入型面模型后，可进一步区分每个点是法向胀缩还是切向滑移。');
     }
   }
 
   // 可能原因
   if (wantOverview || wantCause) {
     const causes = [];
-    if (s.outCount >= 3) {
-      causes.push('基准坐标系/找正对齐：多个点、多方向同时偏，优先复核基准建立、对齐与坐标变换是否正确。');
-      causes.push('装夹与定位面：局部一组点同向偏，检查定位面清洁、压紧力是否过大造成夹紧变形。');
-    } else if (s.outCount === 1) {
+    if (v.coherence >= 0.6) {
+      causes.push('系统性偏置：多点点同向，优先复核基准建立、对齐与坐标变换是否正确。');
+      causes.push('装夹与定位：压紧力过大或定位面不洁，可能造成整体外鼓或滑移变形。');
+    } else if (v.n === 1) {
       causes.push('单点超差先区分随机波动还是系统偏置：复测同一位置，看偏差是否复现。');
+    } else {
+      causes.push('局部/随机波动：按偏差集中的型面分区排查对应工序与装夹点。');
+    }
+    if (nrm.available) {
+      if (nrm.normalDominant >= nrm.tangentDominant) {
+        causes.push('法向胀缩：对应型面的加工余量、刀具让刀、回弹、夹紧变形或测量接触方向需复核。');
+      } else {
+        causes.push('切向滑移：定位面滑动、基准对齐偏差、孔位/型面在切向上的错位需复核。');
+      }
     }
     causes.push('热变形：工件未等温或环境温度波动，可能造成尺寸漂移，建议等温后复测。');
     causes.push('测量补偿：复核测头校准、测头半径/长度补偿与测点策略，排除测量程序带来的偏差。');
@@ -138,14 +320,22 @@ function mockReply(text, ctx) {
     const advices = [
       '先对最大偏差点复测 2～3 次，确认是稳定超差还是随机跳动。',
       '复核基准坐标系与对齐，必要时重新找正/寻边后再评定。',
-      '检查定位面与装夹状态，避免压紧变形；确认工件等温后再测量。',
-      '按超差集中的轴分组排查：该方向对应的定位基准、加工面或补偿项优先检查。',
-      '若同一方向批量重复出现，结合加工工序与刀具磨损做工艺调整。'
+      '检查定位面与装夹状态，避免压紧变形；确认工件等温后再测量。'
     ];
+    if (nrm.available) {
+      if (nrm.normalDominant >= nrm.tangentDominant) {
+        advices.push('法向为主的区域：核对该型面余量与刀具让刀/回弹，调整加工补偿或夹紧力。');
+      } else {
+        advices.push('切向为主的区域：检查定位面防滑、基准对齐与孔位/型面切向定位。');
+      }
+    } else {
+      advices.push('按超差集中的轴/方向分组排查：该方向对应的定位基准、加工面或补偿项优先检查。');
+    }
+    advices.push('若同一方向批量重复出现，结合加工工序与刀具磨损做工艺调整。');
     lines.push('【改进建议】\n' + advices.map(a => '· ' + a).join('\n'));
   }
 
-  lines.push('（注：以上为本地规则分析，仅供参考；接入云端模型后可结合更多工艺背景给出更深入判断。）');
+  lines.push('（注：以上为本地规则分析，结合当前视口测点、矢量方向与已载入模型；仅供参考，接入云端模型后可结合更多工艺背景给出更深入判断。）');
   return lines.join('\n\n');
 }
 
@@ -196,10 +386,6 @@ const aiInput = document.getElementById('aiInput');
 const aiSendBtn = document.getElementById('aiSendBtn');
 const aiStatus = document.getElementById('aiStatus');
 
-function aiEscape(s) {
-  return String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-}
-
 function aiAddBubble(role, text) {
   const wrap = document.createElement('div');
   wrap.className = 'flex ' + (role === 'user' ? 'justify-end' : 'justify-start');
@@ -249,5 +435,5 @@ document.querySelectorAll('[data-ai-quick]').forEach(btn => {
 
 // 初始欢迎语
 if (aiMessages) {
-  aiAddBubble('assistant', '你好，我可以基于当前视口中的测点偏差数据帮你分析：超差概况、偏差集中方向、可能原因和改进建议。直接提问，或点下方快捷问题。');
+  aiAddBubble('assistant', '你好，我可以结合当前视口的测点偏差、矢量方向和已载入的参考模型帮你分析：超差概况、矢量朝向与同向性、型面法向胀缩/切向滑移、可能原因和改进建议。直接提问，或点下方快捷问题。');
 }
