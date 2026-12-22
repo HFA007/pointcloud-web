@@ -31,9 +31,10 @@ function renderDatumList() {
       <input type="checkbox" ${checked ? 'checked' : ''} class="w-4 h-4 accent-amber-500" aria-label="定位点 ${escapeHtml(pt.name)}">
       <label class="flex-1 text-slate-700 truncate">${escapeHtml(pt.name)}</label>
       <span class="font-mono text-[11px] text-slate-500">${dev}</span>`;
-    row.addEventListener('click', () => {
-      const box = row.querySelector('input');
-      box.checked = !box.checked;
+    const box = row.querySelector('input');
+    row.addEventListener('click', (e) => {
+      // 点在勾选框上时浏览器已切换状态，不再二次翻转；点在文字/行上才手动切换
+      if (e.target !== box) box.checked = !box.checked;
       toggleDatum(pt.name, box.checked);
     });
     datumList.appendChild(row);
