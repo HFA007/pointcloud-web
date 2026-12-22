@@ -90,11 +90,11 @@ function analyzeFixture() {
       before: Math.hypot(dx, dy, dz), after: Math.hypot(rx, ry, rz) };
   });
 
-  // 分轴统计（原始偏差口径，超差判定沿用各轴公差）
+  // 分轴统计（原始偏差口径，超差判定沿用各轴公差）；list 存该轴全部超差点，按 |偏差| 降序
   const axis = {
-    X: { count: 0, sum: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxAbs: 0 },
-    Y: { count: 0, sum: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxAbs: 0 },
-    Z: { count: 0, sum: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxAbs: 0 }
+    X: { count: 0, sum: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxAbs: 0, list: [] },
+    Y: { count: 0, sum: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxAbs: 0, list: [] },
+    Z: { count: 0, sum: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxAbs: 0, list: [] }
   };
   pts.forEach(p => {
     [['X', p.dx, p.outX], ['Y', p.dy, p.outY], ['Z', p.dz, p.outZ]].forEach(([k, v, o]) => {
@@ -103,8 +103,10 @@ function analyzeFixture() {
       a.count++; a.sum += v;
       if (v > 0) a.pos++; else if (v < 0) a.neg++;
       if (Math.abs(v) > a.maxAbs) { a.maxName = p.name; a.maxValue = v; a.maxAbs = Math.abs(v); }
+      a.list.push({ name: p.name, value: v });
     });
   });
+  ['X', 'Y', 'Z'].forEach(k => axis[k].list.sort((a, b) => Math.abs(b.value) - Math.abs(a.value)));
 
   // 矢量同向度：各偏差矢量与平均方向的夹角余弦均值
   const dMean = pts.reduce((acc, p) => ({ x: acc.x + p.dx, y: acc.y + p.dy, z: acc.z + p.dz }), { x: 0, y: 0, z: 0 });
@@ -132,7 +134,7 @@ function analyzeFixture() {
   const outCount = pts.filter(p => p.outX || p.outY || p.outZ).length;
   const rate = pts.length ? Number((outCount / pts.length * 100).toFixed(1)) : 0;
 
-  // 超差点富信息：偏差模长、超差轴、是否跨轴
+  // 超差点富信息：偏差模长、超差轴（供类别聚类等参考）
   const outPts = pts.filter(p => p.outX || p.outY || p.outZ).map(p => {
     const len = Math.hypot(p.dx, p.dy, p.dz);
     const axes = [];
@@ -141,25 +143,6 @@ function analyzeFixture() {
     if (p.outZ) axes.push('Z');
     return { name: p.name, len, axes, n: axes.length, dx: p.dx, dy: p.dy, dz: p.dz };
   });
-  const byLen = [...outPts].sort((a, b) => b.len - a.len);
-  const topPts = byLen.slice(0, 3);
-  const multiAxis = byLen.filter(p => p.n >= 2);
-  const singleAxis = byLen.filter(p => p.n === 1);
-
-  // 分轴方向倾向：胀出 / 收缩 / 分散
-  const axisLean = ['X', 'Y', 'Z'].map(k => {
-    const a = axis[k];
-    if (!a.count) return { k, lean: 'none', count: 0 };
-    let lean = 'none';
-    if (a.pos >= a.count * 0.7) lean = 'pos';
-    else if (a.neg >= a.count * 0.7) lean = 'neg';
-    return { k, lean, count: a.count, pos: a.pos, neg: a.neg };
-  });
-
-  // 风险等级：按不合格率与最大偏差模长分档
-  let risk = '低';
-  if (rate >= 60 || beforeMax >= 2.5) risk = '高';
-  else if (rate >= 30 || beforeMax >= 1.5) risk = '中';
 
   // 规则建议
   const advice = [];
@@ -181,75 +164,77 @@ function analyzeFixture() {
     else if (a.count && a.neg >= a.count * 0.7) advice.push(`${k} 向超差集中在负偏（${a.neg}/${a.count}），偏向收缩/滑移方向，复查对应定位与支撑。`);
   });
 
-  // ==================== 整体研判：风险等级 + 主结论 + 极值/局部跑位/方向组合 ====================
-  const verdict = [];
-  // 1. 风险等级与严重度
-  const riskText = risk === '高' ? '问题面广且局部偏差大，需优先处理'
-    : risk === '中' ? '存在明显局部超差，需针对性排查' : '整体偏差可控，关注个别点';
-  verdict.push(`风险等级：${risk}｜超差 ${outCount}/${pts.length}（${rate}%），最大偏差 ${beforeMax.toFixed(3)}。${riskText}。`);
-
-  if (!datum.length) {
-    verdict.push('未勾选定位点：以下为原始偏差分布，无法判断基准偏置；勾选基准/定位销/压紧点后可评估整体对齐。');
-  } else {
-    // 2. 主结论：偏差形态 + 方向组合
-    let form;
-    if (convergence <= 0) form = '对齐不收敛，整体平移解释不了超差，重点在工件本体、型面回弹与局部压紧';
-    else if (convergence <= 0.3) form = '基准平移只能解释一小部分，本体/型面问题与基准偏置并存';
-    else form = '主要偏差来自基准整体偏置，优先校正定位销/挡块/支撑';
-    const leanParts = axisLean.filter(a => a.lean !== 'none').map(a => `${a.k} ${a.lean === 'pos' ? '胀出' : '收缩'}`);
-    const leanStr = leanParts.length ? `；方向上 ${leanParts.join('、')}` : '';
-    verdict.push(`主结论：${weak.length ? '定位点自身残余偏大、基准装夹不稳，' : ''}${form}${leanStr}。`);
-
-    // 3. 基准可靠性点名
-    if (weak.length) {
-      verdict.push(`基准不可靠：定位点 ${weak.map(w => w.name).join('、')} 对齐后残余仍 >0.5，先复核这些定位销/挡块/支撑是否松动、磨损或测量不稳；基准修稳前，这批数据的对齐结论仅供参考。`);
-    } else {
-      verdict.push('基准可靠性：所勾选定位点对齐后残余都较小，基准点本身基本稳定。');
-    }
-
-    // 4. 极值点名：模长最大的前三个测点
-    if (topPts.length) {
-      verdict.push(`最严重测点：${topPts.map(p => `${p.name}（模长 ${p.len.toFixed(3)}，超差轴 ${p.axes.join('/')}）`).join('、')}，优先复查这些位置。`);
-    }
-
-    // 5. 局部整体跑位：两轴及以上同时超差
-    if (multiAxis.length) {
-      const names = multiAxis.slice(0, 5).map(p => p.name);
-      verdict.push(`局部整体跑位：${multiAxis.length} 个测点在两个及以上轴向同时超差（${names.join('、')}${multiAxis.length > 5 ? ' 等' : ''}），属局部孔位/特征整体偏移，跨轴越多、模长越大的位置越先处理。`);
-    }
-    if (singleAxis.length && multiAxis.length) {
-      verdict.push(`其余 ${singleAxis.length} 个超差点为单轴偏差，多为对应型面的局部胀出或收缩，按分轴倾向复查。`);
-    }
+  // ==================== 分轴规律研判 + 全局规律 + 超差点清单 ====================
+  // 单轴规律：同向正偏 / 同向负偏 / 正负混杂
+  function axisLeanOf(a) {
+    if (!a.count) return 'none';
+    if (a.pos >= a.count * 0.7) return 'pos';
+    if (a.neg >= a.count * 0.7) return 'neg';
+    return 'mixed';
   }
-
-  // 6. 超差集中在哪一类型面/孔位
-  const kindMap = {};
-  outPts.forEach(p => {
-    const k = groupKind(p.name);
-    kindMap[k] = (kindMap[k] || 0) + 1;
+  const axisNarratives = ['X', 'Y', 'Z'].map(k => {
+    const a = axis[k];
+    if (!a.count) return `${k} 向：无超差点。`;
+    const avg = a.sum / a.count;
+    const lean = axisLeanOf(a);
+    const posAvg = a.pos ? (a.list.filter(x => x.value > 0).reduce((s, x) => s + x.value, 0) / a.pos) : 0;
+    const negAvg = a.neg ? (a.list.filter(x => x.value < 0).reduce((s, x) => s + x.value, 0) / a.neg) : 0;
+    const leanText = lean === 'pos' ? '同向正偏（有规律）'
+      : lean === 'neg' ? '同向负偏（有规律）' : '正负混杂（方向分散，无统一规律）';
+    let detail = '';
+    if (a.pos) detail += `正偏 ${a.pos} 点、均值 +${posAvg.toFixed(3)}`;
+    if (a.neg) detail += `${a.pos ? '，' : ''}负偏 ${a.neg} 点、均值 ${negAvg.toFixed(3)}`;
+    return `${k} 向：超差 ${a.count} 点，平均 ${avg >= 0 ? '+' : ''}${avg.toFixed(3)}，${leanText}；${detail}。最偏 ${a.maxName}（${a.maxValue >= 0 ? '+' : ''}${a.maxValue.toFixed(3)}）。`;
   });
-  const kindTop = Object.entries(kindMap).sort((a, b) => b[1] - a[1]).slice(0, 2);
-  if (kindTop.length) {
-    verdict.push(`超差集中：${kindTop.map(([k, n]) => `${k} ${n} 点`).join('、')}，可在模型上对照这一类型面/孔位重点查看。`);
+
+  // 全局规律：综合分轴倾向、矢量同向度、收敛度
+  const leanCount = ['X', 'Y', 'Z'].filter(k => axisLeanOf(axis[k]) !== 'mixed').length;
+  let globalPattern;
+  if (convergence > 0.3 && coherence >= 0.5) {
+    globalPattern = '整体呈同向平移/滑移规律，偏差主要由基准整体偏置造成，优先校正定位方向。';
+  } else if (leanCount === 3) {
+    globalPattern = '三轴方向都比较集中，型面存在定向胀缩规律；结合对齐收敛情况，需判断是基准偏置还是本体回弹变形。';
+  } else if (coherence >= 0.5) {
+    globalPattern = '各点矢量方向较一致，整体存在同向偏移规律。';
+  } else {
+    globalPattern = '各点方向分散、正负混杂，以局部独立超差为主，没有统一的整体偏移规律。';
   }
 
-  // 7. 处置顺序
-  if (datum.length) {
-    if (weak.length || convergence <= 0) {
-      verdict.push('处置顺序：先把松动/超差的定位点与夹具状态修稳、复测同一批件确认稳定性，再按方向组合与极值点排查型面、压紧与定位。');
+  const globalVerdict = [];
+  if (!datum.length) {
+    globalVerdict.push('未勾选定位点：以下为原始偏差分布，无法判断基准偏置；勾选基准/定位销/压紧点后可评估整体对齐。');
+  } else {
+    if (weak.length) {
+      globalVerdict.push(`基准状态：定位点 ${weak.map(w => w.name).join('、')} 对齐后残余仍 >0.5，基准本身可能松动、磨损或测量不稳，先复核；基准修稳前，对齐结论仅供参考。`);
     } else {
-      verdict.push('处置顺序：先校正有整体偏置的定位方向，复测后残余仍偏大的点再按局部型面处理。');
+      globalVerdict.push('基准状态：所勾选定位点对齐后残余都较小，基准点本身基本稳定。');
+    }
+    globalVerdict.push(globalPattern);
+    if (convergence <= 0) {
+      globalVerdict.push(`对齐后残余未下降（收敛度 ${(convergence * 100).toFixed(1)}%），整体平移解释不了这批超差，重点在工件本体、型面回弹与局部压紧。`);
     }
   }
+
+  // 末尾清单：按轴分组，组内 |偏差| 降序，列出全部超差点
+  const listLines = ['X', 'Y', 'Z'].map(k => {
+    const a = axis[k];
+    if (!a.count) return '';
+    return `${k} 轴超差（从大到小）：` + a.list.map(x => `${x.name} ${x.value >= 0 ? '+' : ''}${x.value.toFixed(3)}`).join('、');
+  }).filter(Boolean);
+
+  // 类别聚类（参考）
+  const kindMap = {};
+  outPts.forEach(p => { const k = groupKind(p.name); kindMap[k] = (kindMap[k] || 0) + 1; });
+  const kindTop = Object.entries(kindMap).sort((a, b) => b[1] - a[1]).slice(0, 2);
+  const kindLine = kindTop.length ? `超差集中：${kindTop.map(([k, n]) => `${k} ${n} 点`).join('、')}。` : '';
+
+  const verdict = [...axisNarratives, ...globalVerdict];
+  if (kindLine) verdict.push(kindLine);
 
   const lines = [];
   lines.push(`测点总数 ${pts.length}；超差点 ${outCount}；不合格率 ${rate}%。`);
   if (datum.length) lines.push(`定位点 ${datum.length} 个，基准偏置 X ${t.x.toFixed(3)}，Y ${t.y.toFixed(3)}，Z ${t.z.toFixed(3)}。`);
   lines.push(`对齐前最大偏差 ${beforeMax.toFixed(3)}，对齐后最大残余 ${afterMax.toFixed(3)}，收敛度 ${(convergence * 100).toFixed(1)}%，矢量同向度 ${coherence.toFixed(2)}。`);
-  ['X', 'Y', 'Z'].forEach(k => {
-    const a = axis[k];
-    if (a.count) lines.push(`${k} 轴：超差 ${a.count}，平均 ${(a.sum / a.count).toFixed(3)}（正 ${a.pos}/负 ${a.neg}），最大 ${a.maxName}（${a.maxValue >= 0 ? '+' : ''}${a.maxValue.toFixed(3)}）。`);
-  });
 
   const structured = {
     total: pts.length, outCount, rate,
@@ -257,20 +242,30 @@ function analyzeFixture() {
     residual: { beforeMax, afterMax, convergence, points: residual },
     vector: { avgLen: meanLen, meanDir: dMean, coherence },
     axisSummary: axis,
-    verdict,
-    advice,
+    axisNarratives, globalVerdict, listLines,
+    verdict, advice,
     text: lines.join('\n')
   };
-  return { text: lines.join('\n'), structured, advice, verdict };
+  return { text: lines.join('\n'), structured, advice, verdict, axisNarratives, globalVerdict, listLines };
 }
 
-// 渲染结果区：统计行 + 规则建议
+// 渲染结果区：分轴规律 → 全局研判 → 基础统计 → 超差点清单 → 建议
 function renderFixtureResult(result) {
   if (!fixtureResult) return;
   const parts = [];
-  if (result.verdict && result.verdict.length) parts.push('【整体研判】\n' + result.verdict.map(a => '· ' + a).join('\n'));
+  if (result.axisNarratives && result.axisNarratives.length) {
+    parts.push('【分轴规律】\n' + result.axisNarratives.map(a => '· ' + a).join('\n'));
+  }
+  if (result.globalVerdict && result.globalVerdict.length) {
+    parts.push('【全局研判】\n' + result.globalVerdict.map(a => '· ' + a).join('\n'));
+  }
   if (result.text) parts.push(result.text);
-  if (result.advice && result.advice.length) parts.push('【建议】\n' + result.advice.map(a => '· ' + a).join('\n'));
+  if (result.listLines && result.listLines.length) {
+    parts.push('【超差点清单（按偏差从大到小）】\n' + result.listLines.join('\n'));
+  }
+  if (result.advice && result.advice.length) {
+    parts.push('【建议】\n' + result.advice.map(a => '· ' + a).join('\n'));
+  }
   fixtureResult.textContent = parts.join('\n\n') || '暂无结果。';
 }
 
