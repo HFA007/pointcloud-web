@@ -132,6 +132,35 @@ function analyzeFixture() {
   const outCount = pts.filter(p => p.outX || p.outY || p.outZ).length;
   const rate = pts.length ? Number((outCount / pts.length * 100).toFixed(1)) : 0;
 
+  // 超差点富信息：偏差模长、超差轴、是否跨轴
+  const outPts = pts.filter(p => p.outX || p.outY || p.outZ).map(p => {
+    const len = Math.hypot(p.dx, p.dy, p.dz);
+    const axes = [];
+    if (p.outX) axes.push('X');
+    if (p.outY) axes.push('Y');
+    if (p.outZ) axes.push('Z');
+    return { name: p.name, len, axes, n: axes.length, dx: p.dx, dy: p.dy, dz: p.dz };
+  });
+  const byLen = [...outPts].sort((a, b) => b.len - a.len);
+  const topPts = byLen.slice(0, 3);
+  const multiAxis = byLen.filter(p => p.n >= 2);
+  const singleAxis = byLen.filter(p => p.n === 1);
+
+  // 分轴方向倾向：胀出 / 收缩 / 分散
+  const axisLean = ['X', 'Y', 'Z'].map(k => {
+    const a = axis[k];
+    if (!a.count) return { k, lean: 'none', count: 0 };
+    let lean = 'none';
+    if (a.pos >= a.count * 0.7) lean = 'pos';
+    else if (a.neg >= a.count * 0.7) lean = 'neg';
+    return { k, lean, count: a.count, pos: a.pos, neg: a.neg };
+  });
+
+  // 风险等级：按不合格率与最大偏差模长分档
+  let risk = '低';
+  if (rate >= 60 || beforeMax >= 2.5) risk = '高';
+  else if (rate >= 30 || beforeMax >= 1.5) risk = '中';
+
   // 规则建议
   const advice = [];
   if (!datum.length) {
@@ -152,59 +181,65 @@ function analyzeFixture() {
     else if (a.count && a.neg >= a.count * 0.7) advice.push(`${k} 向超差集中在负偏（${a.neg}/${a.count}），偏向收缩/滑移方向，复查对应定位与支撑。`);
   });
 
-  // ==================== 整体研判：结合定位点、收敛度、同向度、类别聚类下结论 ====================
+  // ==================== 整体研判：风险等级 + 主结论 + 极值/局部跑位/方向组合 ====================
   const verdict = [];
+  // 1. 风险等级与严重度
+  const riskText = risk === '高' ? '问题面广且局部偏差大，需优先处理'
+    : risk === '中' ? '存在明显局部超差，需针对性排查' : '整体偏差可控，关注个别点';
+  verdict.push(`风险等级：${risk}｜超差 ${outCount}/${pts.length}（${rate}%），最大偏差 ${beforeMax.toFixed(3)}。${riskText}。`);
+
   if (!datum.length) {
     verdict.push('未勾选定位点：以下为原始偏差分布，无法判断基准偏置；勾选基准/定位销/压紧点后可评估整体对齐。');
   } else {
-    // 基准可靠性：定位点自身残余是否偏大
+    // 2. 主结论：偏差形态 + 方向组合
+    let form;
+    if (convergence <= 0) form = '对齐不收敛，整体平移解释不了超差，重点在工件本体、型面回弹与局部压紧';
+    else if (convergence <= 0.3) form = '基准平移只能解释一小部分，本体/型面问题与基准偏置并存';
+    else form = '主要偏差来自基准整体偏置，优先校正定位销/挡块/支撑';
+    const leanParts = axisLean.filter(a => a.lean !== 'none').map(a => `${a.k} ${a.lean === 'pos' ? '胀出' : '收缩'}`);
+    const leanStr = leanParts.length ? `；方向上 ${leanParts.join('、')}` : '';
+    verdict.push(`主结论：${weak.length ? '定位点自身残余偏大、基准装夹不稳，' : ''}${form}${leanStr}。`);
+
+    // 3. 基准可靠性点名
     if (weak.length) {
-      verdict.push(`基准可靠性：定位点 ${weak.map(w => w.name).join('、')} 对齐后残余仍 >0.5，基准本身松动、磨损或测量不稳，先复核这些定位点，不宜直接当作整体平移基准。`);
+      verdict.push(`基准不可靠：定位点 ${weak.map(w => w.name).join('、')} 对齐后残余仍 >0.5，先复核这些定位销/挡块/支撑是否松动、磨损或测量不稳；基准修稳前，这批数据的对齐结论仅供参考。`);
     } else {
       verdict.push('基准可靠性：所勾选定位点对齐后残余都较小，基准点本身基本稳定。');
     }
-    // 偏差是否来自夹具整体平移（收敛度）
-    if (convergence <= 0) {
-      verdict.push(`偏差形态：按定位点平移对齐后最大残余 ${afterMax.toFixed(3)} 未下降（收敛 ${(convergence * 100).toFixed(1)}%），说明超差不是夹具整体平移造成的，重点查工件本体、型面回弹与局部压紧，而不是整体挪基准。`);
-    } else if (convergence <= 0.3) {
-      verdict.push(`偏差形态：平移对齐仅收敛 ${(convergence * 100).toFixed(1)}%，基准平移只能解释一小部分，本体/型面问题与基准偏置并存。`);
-    } else {
-      verdict.push(`偏差形态：平移对齐收敛 ${(convergence * 100).toFixed(1)}%，主要偏差可由基准整体偏置解释，优先校正定位销/挡块/支撑。`);
+
+    // 4. 极值点名：模长最大的前三个测点
+    if (topPts.length) {
+      verdict.push(`最严重测点：${topPts.map(p => `${p.name}（模长 ${p.len.toFixed(3)}，超差轴 ${p.axes.join('/')}）`).join('、')}，优先复查这些位置。`);
     }
-    // 矢量方向：整体同向滑移还是局部分散（同向度）
-    if (coherence >= 0.6) {
-      verdict.push(`矢量方向：同向度 ${coherence.toFixed(2)}，各点偏差方向较一致，偏向整体同向滑移/平移。`);
-    } else if (coherence >= 0.3) {
-      verdict.push(`矢量方向：同向度 ${coherence.toFixed(2)}，部分点同向，兼有局部独立偏差。`);
-    } else {
-      verdict.push(`矢量方向：同向度 ${coherence.toFixed(2)}，偏差方向分散，多为局部型面超差或多点独立问题，不是整体一处偏移。`);
+
+    // 5. 局部整体跑位：两轴及以上同时超差
+    if (multiAxis.length) {
+      const names = multiAxis.slice(0, 5).map(p => p.name);
+      verdict.push(`局部整体跑位：${multiAxis.length} 个测点在两个及以上轴向同时超差（${names.join('、')}${multiAxis.length > 5 ? ' 等' : ''}），属局部孔位/特征整体偏移，跨轴越多、模长越大的位置越先处理。`);
     }
-    // 整体偏置方向
-    const shift = [['X', t.x], ['Y', t.y], ['Z', t.z]].filter(([, v]) => Math.abs(v) > 0.1);
-    if (shift.length) {
-      verdict.push(`整体偏置：定位点组相对名义整体 ${shift.map(([k, v]) => `${k} ${v >= 0 ? '正' : '负'}偏 ${Math.abs(v).toFixed(3)}`).join('、')}。`);
-    } else {
-      verdict.push('整体偏置：定位点各向偏置都在 0.1 以内，基准位置基本到位。');
-    }
-    // 处置优先级
-    if (weak.length || convergence <= 0) {
-      verdict.push('处置优先级：先复核松动/超差的定位点与夹具状态，复测同一批件确认稳定性；再按分轴倾向排查对应型面与压紧。');
-    } else {
-      verdict.push('处置优先级：先校正有整体偏置的定位方向，复测后残余仍偏大的点再按局部型面处理。');
+    if (singleAxis.length && multiAxis.length) {
+      verdict.push(`其余 ${singleAxis.length} 个超差点为单轴偏差，多为对应型面的局部胀出或收缩，按分轴倾向复查。`);
     }
   }
 
-  // 超差集中在哪一类型面/孔位
+  // 6. 超差集中在哪一类型面/孔位
   const kindMap = {};
-  pts.forEach(p => {
-    if (p.outX || p.outY || p.outZ) {
-      const k = groupKind(p.name);
-      kindMap[k] = (kindMap[k] || 0) + 1;
-    }
+  outPts.forEach(p => {
+    const k = groupKind(p.name);
+    kindMap[k] = (kindMap[k] || 0) + 1;
   });
   const kindTop = Object.entries(kindMap).sort((a, b) => b[1] - a[1]).slice(0, 2);
   if (kindTop.length) {
     verdict.push(`超差集中：${kindTop.map(([k, n]) => `${k} ${n} 点`).join('、')}，可在模型上对照这一类型面/孔位重点查看。`);
+  }
+
+  // 7. 处置顺序
+  if (datum.length) {
+    if (weak.length || convergence <= 0) {
+      verdict.push('处置顺序：先把松动/超差的定位点与夹具状态修稳、复测同一批件确认稳定性，再按方向组合与极值点排查型面、压紧与定位。');
+    } else {
+      verdict.push('处置顺序：先校正有整体偏置的定位方向，复测后残余仍偏大的点再按局部型面处理。');
+    }
   }
 
   const lines = [];
