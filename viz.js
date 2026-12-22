@@ -75,6 +75,7 @@ function analyze() {
   updateCamera();
   render();
   updateStats();
+  if (window.__refreshDatum) window.__refreshDatum();
 }
 
 // 按文字颜色亮度自动选背景底色：浅色字配深底，深色字配白底，保证文字与背景始终不同色
@@ -114,8 +115,9 @@ function render() {
     const vecScale = parseFloat(document.getElementById('vectorScale').value);
 
     if (showNominal) {
-      const dotColor = custom.dotColor ?? (isOut ? 0x475569 : 0x94a3b8);
-      const dotR = custom.dotSize ?? (isOut ? baseDot : baseDot * 0.62);
+      const datum = isDatum(pt.name);
+      const dotColor = custom.dotColor ?? (datum ? 0xf59e0b : (isOut ? 0x475569 : 0x94a3b8));
+      const dotR = custom.dotSize ?? (datum ? baseDot * 1.5 : (isOut ? baseDot : baseDot * 0.62));
       const dot = new THREE.Mesh(
         new THREE.SphereGeometry(dotR, 12, 10),
         new THREE.MeshPhongMaterial({ color: dotColor, shininess: 60 })
@@ -362,6 +364,7 @@ function handleFile(file) {
         showMsg('未能识别到有效测点数据，请检查Excel格式', 'error');
         return;
       }
+      datumNames.clear();
       currentPoints = points;
       analyze();
       statusText.textContent = `已导入 ${points.length} 个测点（来自 ${file.name}）`;
