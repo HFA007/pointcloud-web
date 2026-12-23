@@ -38,15 +38,19 @@ function effectiveOut(p, r) {
   };
 }
 
-// 热力色阶：偏差模长 0 → 绿，0.8 → 黄，1.6 → 橙，≥2.5 → 红（ref 上限 mm）
-function heatColor(len, ref) {
-  const t = Math.min(1, Math.max(0, len / (ref || 2.5)));
+// 双向热力色阶：范围 -6 ~ +6（ref 上限 mm）。
+// 负偏 → 蓝，接近 0 → 绿，正偏 → 红；超出 ±6 钳制到端色。
+function signedColor(v, ref) {
+  const R = ref || 6;
+  const t = Math.min(1, Math.max(-1, v / R));
   const stops = [
+    [-1.00, new THREE.Color(0x2563eb)],
+    [-0.50, new THREE.Color(0x93c5fd)],
     [0.00, new THREE.Color(0x22c55e)],
-    [0.33, new THREE.Color(0xfacc15)],
-    [0.66, new THREE.Color(0xf97316)],
-    [1.00, new THREE.Color(0xef4444)]
+    [0.50, new THREE.Color(0xfb923c)],
+    [1.00, new THREE.Color(0xdc2626)]
   ];
+  if (t <= stops[0][0]) return stops[0][1].getHex();
   for (let i = 0; i < stops.length - 1; i++) {
     const [t0, c0] = stops[i], [t1, c1] = stops[i + 1];
     if (t >= t0 && t <= t1) {
@@ -166,14 +170,18 @@ function render() {
   if (axesGroup) axesGroup.visible = axesVisible;
 
   const colormap = !!(document.getElementById('colormapMode') && document.getElementById('colormapMode').checked);
-  const heatRef = 2.5;
+  const heatRef = 6;
 
   filteredPoints.forEach(pt => {
     const nVec = new THREE.Vector3(pt.nx, pt.ny, pt.nz);
     const r = effectiveResidual(pt);
     const eo = effectiveOut(pt, r);
     const isOut = simState.active ? (eo.X || eo.Y || eo.Z) : (pt.outX || pt.outY || pt.outZ);
-    const resLen = Math.hypot(r.x, r.y, r.z);
+    // 着色取偏差分量中绝对值最大那一轴的带符号值，用于 -6~+6 双向色阶（蓝负红正）
+    const comps = [r.x, r.y, r.z];
+    const absComps = comps.map(Math.abs);
+    const mainIdx = absComps.indexOf(Math.max(...absComps));
+    const signedV = comps[mainIdx];
     const custom = pt.custom || {};
     const vecScale = parseFloat(document.getElementById('vectorScale').value);
     const datum = isDatum(pt.name);
@@ -182,7 +190,7 @@ function render() {
       let dotColor;
       if (custom.dotColor != null) dotColor = custom.dotColor;
       else if (datum) dotColor = 0xf59e0b;
-      else if (colormap) dotColor = heatColor(resLen, heatRef);
+      else if (colormap) dotColor = signedColor(signedV, heatRef);
       else dotColor = isOut ? 0x475569 : 0x94a3b8;
       const dotR = custom.dotSize ?? (datum ? baseDot * 1.5 : (isOut ? baseDot : baseDot * 0.62));
       const dot = new THREE.Mesh(
