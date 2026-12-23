@@ -63,8 +63,8 @@
 </header>
 
 <div class="flex h-[calc(100vh-72px)]">
-  <!-- 左侧控制面板 -->
-  <aside class="w-[380px] border-r border-slate-200/60 overflow-y-auto p-5 space-y-4 bg-white/50">
+  <!-- 左侧控制面板（宽度可由中间分隔条拖拽调节） -->
+  <aside id="sidePanel" style="width:380px" class="shrink-0 overflow-y-auto p-5 space-y-4 bg-white/50">
     
     <!-- 数据导入 -->
     <section class="glass-card rounded-2xl p-4 shadow-sm">
@@ -196,7 +196,7 @@
       <h2 class="text-sm font-bold text-slate-700 mb-2 flex items-center gap-2">
         <span class="w-1 h-4 bg-emerald-500 rounded-full"></span>点位调整仿真
       </h2>
-      <p class="tol-note mb-2">独立估算：在下方逐个点填写 X/Y/Z 修正量（mm），该点残余 = 原偏差 − 修正量；不模拟整体平移、旋转对齐与回弹变形。定位点以徽标标注主/副与方向（只读），修正量三轴仍可填写、不锁定方向。夹具整体偏置请以上方「定位点与夹具分析」结果为准。</p>
+      <p class="tol-note mb-2">独立估算：在下方逐个点填写 X/Y/Z 修正量（mm），该点残余 = 原偏差 − 修正量；不模拟整体平移、旋转对齐与回弹变形。定位点右侧 X/Y/Z 芯片可直接点选切换约束方向，与上方夹具分析面板同步；修正量三轴仍可填写、不锁定方向。夹具整体偏置请以上方「定位点与夹具分析」结果为准。</p>
       <div class="flex items-center gap-2 mb-2">
         <label class="flex items-center gap-1 text-xs text-slate-600 whitespace-nowrap">
           <input type="checkbox" id="simOnlyOut" class="w-4 h-4 accent-emerald-600">仅超差点
@@ -344,6 +344,9 @@
     </section>
   </aside>
 
+  <!-- 左右分隔拖拽条 -->
+  <div id="sideDrag" class="w-1.5 shrink-0 cursor-col-resize bg-slate-200/60 hover:bg-blue-400/70 transition-colors relative z-10"></div>
+
   <!-- 右侧 3D 视口 -->
   <main class="flex-1 relative bg-gradient-to-br from-slate-50 to-slate-100">
     <div id="viewport" class="w-full h-full"></div>
@@ -378,11 +381,47 @@
   </main>
 </div>
 
-<script src="core1.js?v=20261223f"></script>
-<script src="core2.js?v=20261223f"></script>
-<script src="viz.js?v=20261223f"></script>
-<script src="fixture.js?v=20261223f"></script>
-<script src="auth.js?v=20261223f"></script>
+<script src="core1.js?v=20261223g"></script>
+<script src="core2.js?v=20261223g"></script>
+<script src="viz.js?v=20261223g"></script>
+<script src="fixture.js?v=20261223g"></script>
+<script src="auth.js?v=20261223g"></script>
+<script>
+// 左右分隔条拖拽：调节左侧面板宽度
+(function () {
+  const panel = document.getElementById('sidePanel');
+  const drag = document.getElementById('sideDrag');
+  if (!panel || !drag) return;
+  const MIN_W = 280, MAX_W = 620;
+  let startX = 0, startW = 0, dragging = false;
+
+  function onMove(e) {
+    if (!dragging) return;
+    const dx = e.clientX - startX;
+    let w = startW + dx;
+    w = Math.min(MAX_W, Math.max(MIN_W, w));
+    panel.style.width = w + 'px';
+  }
+  function onUp() {
+    if (!dragging) return;
+    dragging = false;
+    document.body.classList.remove('select-none');
+    drag.classList.remove('bg-blue-400/70');
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+  }
+  drag.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    startX = e.clientX;
+    startW = panel.getBoundingClientRect().width;
+    document.body.classList.add('select-none');
+    drag.classList.add('bg-blue-400/70');
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    e.preventDefault();
+  });
+})();
+</script>
 </body>
 </html>
 <!-- （注：内容由AI生成） -->
