@@ -215,6 +215,24 @@ scene.add(modelGroup);
 let loadedModel = null;
 let modelName = '';
 
+// 模型表面偏差云图独立组：测点偏差插值到模型顶点形成的形变渲染层，与矢量箭头互不影响
+let heatGroup = new THREE.Group();
+scene.add(heatGroup);
+
+function clearHeatModel() {
+  while (heatGroup.children.length > 0) {
+    const o = heatGroup.children[0];
+    heatGroup.remove(o);
+    o.traverse(obj => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+  }
+}
+
 function clearModel() {
   while (modelGroup.children.length > 0) {
     const o = modelGroup.children[0];
@@ -229,6 +247,7 @@ function clearModel() {
   }
   loadedModel = null;
   modelName = '';
+  clearHeatModel();
 }
 
 // 统一调整模型材质：半透明、保留原色、关闭深度写入避免透明面互相遮挡
