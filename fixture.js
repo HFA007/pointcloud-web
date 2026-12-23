@@ -41,6 +41,26 @@ function renderDatumList() {
   });
   const badge = document.getElementById('datumCountBadge');
   if (badge) badge.textContent = `已选 ${datumNames.size} 点`;
+  renderSimDatumStatus();
+}
+
+// 仿真面板内回显当前已选定位点，并提供跳转到上方定位点列表的入口
+function renderSimDatumStatus() {
+  const box = document.getElementById('simDatumStatus');
+  if (!box) return;
+  const names = [...datumNames];
+  if (!names.length) {
+    box.innerHTML = `<span class="text-slate-500">当前未选定位点</span><a href="javascript:void(0)" id="goDatum" class="text-emerald-600 font-medium hover:underline whitespace-nowrap">到上方定位点面板勾选 →</a>`;
+  } else {
+    const label = escapeHtml(names.slice(0, 6).join('、')) + (names.length > 6 ? ` 等 ${names.length} 个` : '');
+    box.innerHTML = `<span class="text-slate-700 truncate">基准点 <span class="font-semibold text-amber-600">${names.length}</span> 个：${label}</span><a href="javascript:void(0)" id="goDatum" class="text-emerald-600 font-medium hover:underline whitespace-nowrap">查看 / 修改</a>`;
+  }
+  const go = box.querySelector('#goDatum');
+  if (go) go.addEventListener('click', () => {
+    const list = document.getElementById('datumList');
+    const sec = list ? list.closest('section') : null;
+    (sec || list)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
 }
 
 function toggleDatum(name, on) {
