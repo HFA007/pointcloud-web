@@ -50,6 +50,30 @@ function clearDatumAll() {
   Object.keys(datumMap).forEach(k => delete datumMap[k]);
 }
 
+// 通知其他模块（如仿真表）定位定义已变更，刷新徽标/芯片
+function notifyDatumChanged() {
+  if (typeof window.__onDatumChanged === 'function') window.__onDatumChanged();
+}
+
+// 切换某定位点约束的方向（供夹具面板与仿真表共用）：
+// 主定位方向可多选（至少保留 1 个）；副定位/其余副为单选，切换即替换。
+function toggleDatumAxis(name, axis) {
+  const entry = datumMap[name];
+  if (!entry) return;
+  if (entry.role === 'primary') {
+    if (entry.axes.includes(axis)) {
+      if (entry.axes.length <= 1) return; // 主定位至少 1 个方向
+      entry.axes = entry.axes.filter(x => x !== axis);
+    } else {
+      entry.axes.push(axis);
+    }
+  } else {
+    entry.axes = [axis];
+  }
+  renderDatumList();
+  notifyDatumChanged();
+}
+
 // 渲染定位点勾选列表（基于全集 dataPoints，不受筛选条件影响）
 function renderDatumList() {
   if (!datumList) return;
@@ -109,11 +133,12 @@ function renderDatumList() {
               if (entry.axes.length <= 1) { cb.checked = true; return; }
               entry.axes = entry.axes.filter(x => x !== a);
             }
+            notifyDatumChanged();
           });
         } else {
           lab.innerHTML = `<input type="radio" name="axis-${pt.name}" value="${a}" ${on ? 'checked' : ''} class="w-3.5 h-3.5 accent-amber-500"> ${a}`;
           const rd = lab.querySelector('input');
-          rd.addEventListener('change', () => { entry.axes = [a]; });
+          rd.addEventListener('change', () => { entry.axes = [a]; notifyDatumChanged(); });
         }
         axisWrap.appendChild(lab);
       });
@@ -141,6 +166,7 @@ function renderDatumList() {
       }
       renderDatumList();
       render();
+      notifyDatumChanged();
     });
 
     box.addEventListener('change', () => {
@@ -151,6 +177,7 @@ function renderDatumList() {
       }
       renderDatumList();
       render();
+      notifyDatumChanged();
     });
 
     ctrl.appendChild(roleSel);
@@ -453,3 +480,4 @@ if (analyzeFixtureBtn) {
 // 供 analyze() 完成后刷新勾选列表；供其他模块清空定位
 window.__refreshDatum = renderDatumList;
 window.__clearDatum = clearDatumAll;
+window.__toggleDatumAxis = toggleDatumAxis;
