@@ -330,6 +330,7 @@ function render() {
   });
 
   updateSurfaceHeatMap();
+  syncHeatButtons();
 }
 
 function updateStats() {
@@ -549,6 +550,32 @@ document.getElementById('usePerPointTol').addEventListener('change', analyze);
   el.addEventListener('input', render);
 });
 
+// ==================== 视口渲染按钮（与左侧显示控制双向同步） ====================
+function syncHeatButtons() {
+  const cm = document.getElementById('colormapMode');
+  const sf = document.getElementById('surfaceHeatMode');
+  const b1 = document.getElementById('heatBtnColormap');
+  const b2 = document.getElementById('heatBtnSurface');
+  if (cm && b1) b1.classList.toggle('active', cm.checked);
+  if (sf && b2) b2.classList.toggle('active', sf.checked);
+}
+function bindHeatButtons() {
+  const cm = document.getElementById('colormapMode');
+  const sf = document.getElementById('surfaceHeatMode');
+  const b1 = document.getElementById('heatBtnColormap');
+  const b2 = document.getElementById('heatBtnSurface');
+  const flip = (chk, btn) => {
+    if (!chk || !btn) return;
+    btn.addEventListener('click', () => {
+      chk.checked = !chk.checked;
+      chk.dispatchEvent(new Event('change'));
+      syncHeatButtons();
+    });
+  };
+  flip(cm, b1); flip(sf, b2);
+  syncHeatButtons();
+}
+
 // ==================== 孔位调整仿真 ====================
 function readSimInputs() {
   return {
@@ -631,4 +658,5 @@ document.getElementById('filterReset').addEventListener('click', () => {
 // 页面加载完成后自动分析
 window.addEventListener('load', () => {
   analyze();
+  bindHeatButtons();
 });
