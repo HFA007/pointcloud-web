@@ -8,6 +8,7 @@ let dataPoints = [];
 //   旋转：主定位两点连线为基准轴；副/其余副定位在约束方向的偏移，按到轴的力臂反推转角 θ。
 // 不含回弹/弹性变形；未勾选有效定位点时退化为原始偏差。
 const simState = { active: false };
+let plainMode = false; // 全屏纯净模式：隐藏 3D 内全部文字标签（测点名/偏差数字）
 const simAdj = {}; // name -> {x,y,z} 定位点补偿量(mm)
 const simTransform = {
   t: { x: 0, y: 0, z: 0 },      // 平移补偿向量
@@ -302,7 +303,16 @@ function render() {
       vizGroup.add(nameLab);
     }
   });
+
+  // 全屏纯净模式：隐藏全部 3D 文字标签（测点名、偏差数字），模型与箭头保留
+  if (plainMode) vizGroup.traverse(o => { if (o.isSprite) o.visible = false; });
 }
+
+// 全屏纯净模式开关：由 index.html 全屏按钮调用
+window.__setPlainLabels = on => {
+  plainMode = !!on;
+  if (typeof vizGroup !== 'undefined') vizGroup.traverse(o => { if (o.isSprite) o.visible = !plainMode; });
+};
 
 function updateStats() {
   const filtered = getFilteredPoints();
