@@ -176,7 +176,7 @@
         <span class="w-1 h-4 bg-amber-500 rounded-full"></span>定位点与夹具分析
         <span id="datumCountBadge" class="ml-auto text-[11px] font-normal text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">已选 0 点</span>
       </h2>
-      <p class="tol-note mb-2">① 在下方列表勾选基准 / 定位销 / 压紧点（可多选）→ ② 点「开始夹具分析」。勾选结果会用于计算基准整体偏置与对齐后残余偏差。</p>
+      <p class="tol-note mb-2">① 勾选定位点并选层级与方向：<b>主定位</b>最多 2 个、方向可组合（如 XZ，至少 1 个）；<b>副定位</b>、<b>其余副</b>各为单一方向（如 Z、Y），同方向可多处。② 点「开始夹具分析」；同一方向多个定位点按偏差平均分配。</p>
       <div id="datumList" class="space-y-1.5 max-h-[220px] overflow-y-auto text-xs pr-1 mb-3"></div>
       <div class="flex gap-2">
         <button id="analyzeFixtureBtn" class="flex-1 px-3 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 text-white text-sm font-medium shadow hover:shadow-lg transition">
@@ -196,7 +196,7 @@
       <h2 class="text-sm font-bold text-slate-700 mb-2 flex items-center gap-2">
         <span class="w-1 h-4 bg-emerald-500 rounded-full"></span>点位调整仿真
       </h2>
-      <p class="tol-note mb-2">独立估算：在下方逐个点填写 X/Y/Z 修正量（mm），该点残余 = 原偏差 − 修正量；不模拟整体平移、旋转对齐与回弹变形。夹具整体偏置请以上方「定位点与夹具分析」结果为准。</p>
+      <p class="tol-note mb-2">独立估算：在下方逐个点填写 X/Y/Z 修正量（mm），该点残余 = 原偏差 − 修正量；不模拟整体平移、旋转对齐与回弹变形。定位点以徽标标注主/副与方向（只读），修正量三轴仍可填写、不锁定方向。夹具整体偏置请以上方「定位点与夹具分析」结果为准。</p>
       <div class="flex items-center gap-2 mb-2">
         <label class="flex items-center gap-1 text-xs text-slate-600 whitespace-nowrap">
           <input type="checkbox" id="simOnlyOut" class="w-4 h-4 accent-emerald-600">仅超差点
@@ -378,11 +378,11 @@
   </main>
 </div>
 
-<script src="core1.js?v=20261223e"></script>
-<script src="core2.js?v=20261223e"></script>
-<script src="viz.js?v=20261223e"></script>
-<script src="fixture.js?v=20261223e"></script>
-<script src="auth.js?v=20261223e"></script>
+<script src="core1.js?v=20261223f"></script>
+<script src="core2.js?v=20261223f"></script>
+<script src="viz.js?v=20261223f"></script>
+<script src="fixture.js?v=20261223f"></script>
+<script src="auth.js?v=20261223f"></script>
 </body>
 </html>
 <!-- （注：内容由AI生成） -->
