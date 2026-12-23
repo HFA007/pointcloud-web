@@ -1,20 +1,116 @@
 // ==================== 分析与渲染 ====================
 let dataPoints = [];
 
-// ==================== 点位调整仿真状态（独立功能，不依赖上方夹具勾选） ====================
-// 逐点填写 X/Y/Z 修正量（simAdj[name] = {x,y,z}），重算该点残余偏差：
-// r' = d − a；仅做点对点扣减估算，不做整体平移、旋转对齐，也不模拟工件回弹/变形。
+// ==================== 刚体调整仿真（独立功能，不依赖上方夹具勾选） ====================
+// 模型：把定位点补偿量反推为工件的一组刚体运动——整体平移 + 绕主定位基准轴的小角度旋转，
+// 其余测点按几何杠杆（Rodrigues）联动更新残余偏差，而非逐点孤立扣减。
+//   平移补偿 T：各约束方向的定位点补偿量平均（同方向多点平均分配，沿用夹具分析口径）。
+//   旋转：主定位两点连线为基准轴；副/其余副定位在约束方向的偏移，按到轴的力臂反推转角 θ。
+// 不含回弹/弹性变形；未勾选有效定位点时退化为原始偏差。
 const simState = { active: false };
-const simAdj = {};
+const simAdj = {}; // name -> {x,y,z} 定位点补偿量(mm)
+const simTransform = {
+  t: { x: 0, y: 0, z: 0 },      // 平移补偿向量
+  axis: { x: 1, y: 0, z: 0 },   // 旋转轴单位向量
+  center: { x: 0, y: 0, z: 0 }, // 旋转中心（主定位质心）
+  theta: 0,                     // 绕轴转角 rad
+  enabled: false,               // 是否启用旋转联动
+  arms: []                      // 副定位力臂记录 {name, axis, L, theta}
+};
+
+// ---------- 向量工具 ----------
+const vSub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const vCross = (a, b) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+const vDot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const vLen = a => Math.hypot(a.x, a.y, a.z);
+const vNorm = a => { const l = vLen(a) || 1; return { x: a.x / l, y: a.y / l, z: a.z / l }; };
+const AXIS_VEC = { X: { x: 1, y: 0, z: 0 }, Y: { x: 0, y: 1, z: 0 }, Z: { x: 0, y: 0, z: 1 } };
+
+// 绕单位轴 u 旋转 θ（Rodrigues），返回位置向量 r 的旋转位移 ΔR = R·r − r
+function rotateDelta(r, u, theta) {
+  const c = Math.cos(theta), s = Math.sin(theta), ur = vDot(r, u);
+  const cr = vCross(u, r);
+  const R = {
+    x: r.x * c + cr.x * s + u.x * ur * (1 - c),
+    y: r.y * c + cr.y * s + u.y * ur * (1 - c),
+    z: r.z * c + cr.z * s + u.z * ur * (1 - c)
+  };
+  return vSub(R, r);
+}
+
+// 取当前定位点及其定义（来自共享 datumMap），附名义坐标
+function datumEntries() {
+  if (typeof datumMap === 'undefined') return [];
+  return Object.keys(datumMap).map(name => {
+    const pt = dataPoints.find(p => p.name === name);
+    return pt ? { name, pt, role: datumMap[name].role, axes: datumMap[name].axes.slice() } : null;
+  }).filter(Boolean);
+}
+
+// 由定位点补偿量求解刚体变换：平移 T + 绕轴转角 θ，结果写入 simTransform
+function solveRigidTransform() {
+  simTransform.t = { x: 0, y: 0, z: 0 };
+  simTransform.axis = { x: 1, y: 0, z: 0 };
+  simTransform.center = { x: 0, y: 0, z: 0 };
+  simTransform.theta = 0;
+  simTransform.enabled = false;
+  simTransform.arms = [];
+
+  const entries = datumEntries();
+  if (!entries.length) return;
+
+  // 1) 整体平移：各方向定位点补偿量平均
+  ['X', 'Y', 'Z'].forEach(ax => {
+    const k = ax.toLowerCase();
+    const g = entries.filter(e => e.axes.includes(ax));
+    if (g.length) simTransform.t[k] = g.reduce((s, e) => s + ((simAdj[e.name] || {})[k] || 0), 0) / g.length;
+  });
+
+  // 2) 旋转：主定位两点定轴；副/其余副按偏移反推转角
+  const prim = entries.filter(e => e.role === 'primary');
+  if (prim.length >= 2) {
+    const p1 = prim[0].pt, p2 = prim[1].pt;
+    simTransform.center = { x: (p1.nx + p2.nx) / 2, y: (p1.ny + p2.ny) / 2, z: (p1.nz + p2.nz) / 2 };
+    simTransform.axis = vNorm(vSub({ x: p2.nx, y: p2.ny, z: p2.nz }, { x: p1.nx, y: p1.ny, z: p1.nz }));
+
+    const others = entries.filter(e => e.role !== 'primary');
+    const thetas = [];
+    others.forEach(e => {
+      const S = e.pt;
+      const r = { x: S.nx - simTransform.center.x, y: S.ny - simTransform.center.y, z: S.nz - simTransform.center.z };
+      const rpar = vDot(r, simTransform.axis);
+      const rperp = vSub(r, { x: simTransform.axis.x * rpar, y: simTransform.axis.y * rpar, z: simTransform.axis.z * rpar });
+      const L = vLen(rperp);
+      if (L < 1e-6) return;
+      const cross = vCross(simTransform.axis, rperp); // 单位转角在垂直面内的方向（带长度）
+      e.axes.forEach(ax => {
+        const aVec = AXIS_VEC[ax];
+        const coef = vDot(cross, aVec); // 单位转角在约束方向上的系数（mm/rad）
+        if (Math.abs(coef) < 1e-6) return;
+        const d = (simAdj[e.name] || {})[ax.toLowerCase()] || 0;
+        const th = d / coef;
+        simTransform.arms.push({ name: e.name, axis: ax, L, coef, theta: th });
+        thetas.push(th);
+      });
+    });
+    if (thetas.length) {
+      simTransform.theta = thetas.reduce((a, b) => a + b, 0) / thetas.length;
+      simTransform.enabled = true;
+    }
+  }
+}
 
 // 取某点在当前仿真状态下的残余偏差；非仿真态即原始偏差。
 function effectiveResidual(p) {
-  const a = simState.active ? (simAdj[p.name] || { x: 0, y: 0, z: 0 }) : { x: 0, y: 0, z: 0 };
-  return {
-    x: p.dx - a.x,
-    y: p.dy - a.y,
-    z: p.dz - a.z
-  };
+  if (!simState.active) return { x: p.dx, y: p.dy, z: p.dz };
+  const tr = simTransform;
+  let dx = p.dx - tr.t.x, dy = p.dy - tr.t.y, dz = p.dz - tr.t.z;
+  if (tr.enabled) {
+    const r = { x: p.nx - tr.center.x, y: p.ny - tr.center.y, z: p.nz - tr.center.z };
+    const dR = rotateDelta(r, tr.axis, tr.theta);
+    dx -= dR.x; dy -= dR.y; dz -= dR.z;
+  }
+  return { x: dx, y: dy, z: dz };
 }
 
 // 仿真态下按残余判定各轴是否超差
@@ -102,7 +198,8 @@ function analyze() {
   for (const k of Object.keys(simAdj)) delete simAdj[k];
   render();
   updateStats();
-  renderSimPointList();
+  renderSimDatumInputs();
+  renderSimResultList();
   if (window.__refreshDatum) window.__refreshDatum();
 }
 
@@ -423,22 +520,8 @@ document.getElementById('usePerPointTol').addEventListener('change', analyze);
   el.addEventListener('input', render);
 });
 
-// ==================== 点位调整仿真（逐点填写，独立于夹具分析） ====================
-// 定位点在仿真表中以方向芯片标注层级与方向，可直接点选切换；修正量三轴仍可填，不锁定方向。
-// 方向/层级定义与夹具面板共享同一份 datumMap，改动双向同步。
-function datumTag(name) {
-  if (typeof isDatum !== 'function' || !isDatum(name)) return '';
-  const role = typeof getDatumRole === 'function' ? getDatumRole(name) : null;
-  const axes = typeof getDatumAxes === 'function' ? getDatumAxes(name).join('') : '';
-  const map = {
-    primary: ['主', 'bg-amber-100 text-amber-700'],
-    secondary: ['副', 'bg-emerald-100 text-emerald-700'],
-    tertiary: ['余', 'bg-slate-100 text-slate-600']
-  };
-  const t = map[role] || ['定', 'bg-slate-100 text-slate-600'];
-  return `<span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded ${t[1]} text-[10px] font-medium">${t[0]}·${axes}</span>`;
-}
-
+// ==================== 点位调整仿真（独立于夹具分析，刚体联动） ====================
+// ---------- 仿真：定位点补偿输入（方向芯片可切换，与夹具面板共享 datumMap） ----------
 function roleChipOnClass(role) {
   if (role === 'primary') return 'bg-amber-100 text-amber-700 border-amber-300';
   if (role === 'secondary') return 'bg-emerald-100 text-emerald-700 border-emerald-300';
@@ -457,52 +540,83 @@ function simAxisChips(name) {
   }).join('');
 }
 
-// 渲染逐点修正量表：每行一个测点 + 独立的 X/Y/Z 修正量输入
-function renderSimPointList() {
-  const box = document.getElementById('simPointList');
+// 定位点补偿输入表：仅列出已勾选定位点，按其约束方向显示补偿量输入框
+function renderSimDatumInputs() {
+  const box = document.getElementById('simDatumList');
   if (!box) return;
-  const onlyOut = document.getElementById('simOnlyOut') ? document.getElementById('simOnlyOut').checked : false;
-  const kwEl = document.getElementById('simKeyword');
-  const kw = kwEl ? kwEl.value.trim().toLowerCase() : '';
   box.innerHTML = '';
-
-  const list = dataPoints.filter(p => {
-    if (onlyOut && !(p.outX || p.outY || p.outZ)) return false;
-    if (kw && !p.name.toLowerCase().includes(kw)) return false;
-    return true;
-  });
-  if (!list.length) {
-    box.innerHTML = '<div class="text-slate-400 text-xs px-2">无匹配测点</div>';
+  const entries = datumEntries();
+  if (!entries.length) {
+    box.innerHTML = '<div class="text-slate-400 text-xs px-2">尚未勾选定位点；在上方「定位点与夹具分析」勾选后，在此填写补偿量。</div>';
     return;
   }
-
-  list.forEach(p => {
+  entries.forEach(e => {
+    const p = e.pt;
     const a = simAdj[p.name] || { x: 0, y: 0, z: 0 };
     const row = document.createElement('div');
     row.className = 'flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-slate-50';
+    const inputs = e.axes.map(ax => {
+      const k = ax.toLowerCase();
+      return `<input data-axis="${k}" type="number" step="0.05" value="${a[k]}"
+        class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400"
+        aria-label="${escapeHtml(p.name)} ${ax}补偿量">`;
+    }).join('');
     row.innerHTML = `
-      <span class="flex-1 flex items-center gap-1 text-xs text-slate-700" title="${escapeHtml(p.name)}"><span class="truncate">${escapeHtml(p.name)}</span><span class="flex items-center">${simAxisChips(p.name)}</span></span>
-      <input data-axis="x" type="number" step="0.05" value="${a.x}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} X修正量">
-      <input data-axis="y" type="number" step="0.05" value="${a.y}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Y修正量">
-      <input data-axis="z" type="number" step="0.05" value="${a.z}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Z修正量">`;
+      <span class="flex-1 flex items-center gap-1 text-xs text-slate-700" title="${escapeHtml(p.name)}">
+        <span class="truncate">${escapeHtml(p.name)}</span>
+        <span class="flex items-center">${simAxisChips(p.name)}</span>
+      </span>
+      <span class="flex gap-1">${inputs || '<span class="text-[10px] text-slate-400">未选方向</span>'}</span>`;
     row.querySelectorAll('input').forEach(inp => {
       inp.addEventListener('input', () => {
         const axis = inp.dataset.axis;
         const val = parseFloat(inp.value) || 0;
         if (!simAdj[p.name]) simAdj[p.name] = { x: 0, y: 0, z: 0 };
         simAdj[p.name][axis] = val;
-        if (simState.active) { render(); runSimulation(); }
+        if (simState.active) runSimulation();
       });
     });
     row.querySelectorAll('.sim-axis-chip').forEach(chip => {
       chip.addEventListener('click', () => {
-        if (typeof window.__toggleDatumAxis === 'function') {
-          window.__toggleDatumAxis(chip.dataset.name, chip.dataset.axis);
-        }
-        renderSimPointList();
-        render();
+        if (typeof window.__toggleDatumAxis === 'function') window.__toggleDatumAxis(chip.dataset.name, chip.dataset.axis);
+        renderSimDatumInputs();
+        if (simState.active) runSimulation();
       });
     });
+    box.appendChild(row);
+  });
+}
+
+// 联动结果只读表：全部测点（受仅超差/关键字筛选），显示前/后模长与调整后三轴
+function renderSimResultList() {
+  const box = document.getElementById('simResultList');
+  if (!box) return;
+  const onlyOut = document.getElementById('simOnlyOut') ? document.getElementById('simOnlyOut').checked : false;
+  const kwEl = document.getElementById('simKeyword');
+  const kw = kwEl ? kwEl.value.trim().toLowerCase() : '';
+  box.innerHTML = '';
+  const list = dataPoints.filter(p => {
+    if (onlyOut && !(p.outX || p.outY || p.outZ)) return false;
+    if (kw && !p.name.toLowerCase().includes(kw)) return false;
+    return true;
+  });
+  if (!list.length) { box.innerHTML = '<div class="text-slate-400 text-xs px-2">无匹配测点</div>'; return; }
+  list.forEach(p => {
+    const r = effectiveResidual(p);
+    const rawLen = Math.hypot(p.dx, p.dy, p.dz);
+    const afterLen = Math.hypot(r.x, r.y, r.z);
+    const rawOut = p.outX || p.outY || p.outZ;
+    const willOut = Math.abs(r.x) > p.tx || Math.abs(r.y) > p.ty || Math.abs(r.z) > p.tz;
+    const state = rawOut && !willOut ? 'cured' : (willOut ? 'still' : 'ok');
+    const stateTxt = state === 'cured' ? '转合格' : state === 'still' ? '仍超差' : '合格';
+    const stateCls = state === 'cured' ? 'bg-emerald-50 text-emerald-700' : state === 'still' ? 'bg-rose-50 text-rose-700' : 'bg-slate-50 text-slate-500';
+    const row = document.createElement('div');
+    row.className = 'flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-slate-50 text-[11px]';
+    row.innerHTML = `
+      <span class="flex-1 truncate text-slate-700" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+      <span class="font-mono text-slate-500">${rawLen.toFixed(2)}→<span class="text-slate-800">${afterLen.toFixed(2)}</span></span>
+      <span class="font-mono text-slate-600 w-[120px] text-right">X${r.x >= 0 ? '+' : ''}${r.x.toFixed(2)} Y${r.y >= 0 ? '+' : ''}${r.y.toFixed(2)} Z${r.z >= 0 ? '+' : ''}${r.z.toFixed(2)}</span>
+      <span class="px-1.5 py-0.5 rounded ${stateCls}">${stateTxt}</span>`;
     box.appendChild(row);
   });
 }
@@ -510,12 +624,12 @@ function renderSimPointList() {
 function runSimulation() {
   if (!dataPoints.length) return;
   simState.active = true;
+  solveRigidTransform();
 
   let beforeOut = 0, afterOut = 0, beforeMax = 0, afterMax = 0;
   const cured = [], still = [];
   dataPoints.forEach(p => {
-    const a = simAdj[p.name] || { x: 0, y: 0, z: 0 };
-    const r = { x: p.dx - a.x, y: p.dy - a.y, z: p.dz - a.z };
+    const r = effectiveResidual(p);
     const rawOut = p.outX || p.outY || p.outZ;
     const willOut = Math.abs(r.x) > p.tx || Math.abs(r.y) > p.ty || Math.abs(r.z) > p.tz;
     const rawLen = Math.hypot(p.dx, p.dy, p.dz);
@@ -534,24 +648,37 @@ function runSimulation() {
     return Math.abs(v.x) > 1e-9 || Math.abs(v.y) > 1e-9 || Math.abs(v.z) > 1e-9;
   }).length;
 
+  const tr = simTransform;
   const res = document.getElementById('simResult');
-  if (!res) return;
-  const lines = [];
-  lines.push(`已填写 ${filled} 个点的修正量（mm，逐点扣减残余；不做整体平移、旋转对齐与回弹变形模拟）。`);
-  lines.push(`超差点：调整前 ${beforeOut} → 调整后 ${afterOut}`);
-  lines.push(`最大偏差模长：调整前 ${beforeMax.toFixed(3)} → 调整后 ${afterMax.toFixed(3)}`);
-  if (cured.length) lines.push(`转为合格（${cured.length}）：${cured.join('、')}`);
-  if (still.length) lines.push(`仍超差（${still.length}，按模长）：${still.slice(0, 12).map(s => `${s.name} ${s.len.toFixed(3)}`).join('、')}${still.length > 12 ? ' 等' : ''}`);
-  res.textContent = lines.join('\n');
+  if (res) {
+    const lines = [];
+    lines.push(`已填写 ${filled} 个定位点补偿量（mm）；其余测点按刚体平移 / 绕轴旋转联动估算，不含回弹变形。`);
+    lines.push(`整体平移：X ${tr.t.x.toFixed(3)} / Y ${tr.t.y.toFixed(3)} / Z ${tr.t.z.toFixed(3)} mm`);
+    if (tr.enabled) {
+      const deg = tr.theta * 180 / Math.PI;
+      const armTxt = tr.arms.map(a => `${a.name}(${a.axis},力臂 ${a.L.toFixed(0)})`).join('、');
+      lines.push(`绕基准轴转角：${deg.toFixed(3)}°；轴 (${tr.axis.x.toFixed(2)}, ${tr.axis.y.toFixed(2)}, ${tr.axis.z.toFixed(2)})；副定位：${armTxt}`);
+    } else {
+      lines.push('旋转联动未启用：主定位不足 2 点或缺少有效副定位，当前仅按整体平移估算。');
+    }
+    lines.push(`超差点：调整前 ${beforeOut} → 调整后 ${afterOut}；最大模长 ${beforeMax.toFixed(3)} → ${afterMax.toFixed(3)}`);
+    if (cured.length) lines.push(`转为合格（${cured.length}）：${cured.join('、')}`);
+    if (still.length) lines.push(`仍超差（${still.length}）：${still.slice(0, 12).map(s => `${s.name} ${s.len.toFixed(3)}`).join('、')}${still.length > 12 ? ' 等' : ''}`);
+    res.textContent = lines.join('\n');
+  }
+  renderSimDatumInputs();
+  renderSimResultList();
   render();
 }
 
 function resetSimulation() {
   simState.active = false;
   for (const k of Object.keys(simAdj)) delete simAdj[k];
+  solveRigidTransform();
   const res = document.getElementById('simResult');
   if (res) res.textContent = '';
-  renderSimPointList();
+  renderSimDatumInputs();
+  renderSimResultList();
   render();
 }
 
@@ -560,9 +687,9 @@ const resetSimBtn = document.getElementById('resetSimBtn');
 if (simulateBtn) simulateBtn.addEventListener('click', runSimulation);
 if (resetSimBtn) resetSimBtn.addEventListener('click', resetSimulation);
 const simOnlyOut = document.getElementById('simOnlyOut');
-if (simOnlyOut) simOnlyOut.addEventListener('change', renderSimPointList);
+if (simOnlyOut) simOnlyOut.addEventListener('change', renderSimResultList);
 const simKeyword = document.getElementById('simKeyword');
-if (simKeyword) simKeyword.addEventListener('input', renderSimPointList);
+if (simKeyword) simKeyword.addEventListener('input', renderSimResultList);
 
 // 筛选条件变化 → 重新渲染并刷新统计/清单
 function applyFilter() {
@@ -579,8 +706,8 @@ document.getElementById('filterReset').addEventListener('click', () => {
   applyFilter();
 });
 
-// 夹具面板改方向/层级/勾选时，同步刷新仿真表的定位芯片（3D 高亮由 render() 处理）
-window.__onDatumChanged = renderSimPointList;
+// 夹具面板改方向/层级/勾选时，同步刷新仿真输入表（3D 高亮由 render() 处理）
+window.__onDatumChanged = renderSimDatumInputs;
 
 // 页面加载完成后自动分析
 window.addEventListener('load', () => {
