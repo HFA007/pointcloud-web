@@ -250,19 +250,11 @@ function render() {
   if (gridHelper) gridHelper.visible = axesVisible;
   if (axesGroup) axesGroup.visible = axesVisible;
 
-  const colormap = !!(document.getElementById('colormapMode') && document.getElementById('colormapMode').checked);
-  const heatRef = 6;
-
   filteredPoints.forEach(pt => {
     const nVec = new THREE.Vector3(pt.nx, pt.ny, pt.nz);
     const r = effectiveResidual(pt);
     const eo = effectiveOut(pt, r);
     const isOut = simState.active ? (eo.X || eo.Y || eo.Z) : (pt.outX || pt.outY || pt.outZ);
-    // 着色取偏差分量中绝对值最大那一轴的带符号值，用于 -6~+6 双向色阶（蓝负红正）
-    const comps = [r.x, r.y, r.z];
-    const absComps = comps.map(Math.abs);
-    const mainIdx = absComps.indexOf(Math.max(...absComps));
-    const signedV = comps[mainIdx];
     const custom = pt.custom || {};
     const vecScale = parseFloat(document.getElementById('vectorScale').value);
     const datum = isDatum(pt.name);
@@ -271,7 +263,6 @@ function render() {
       let dotColor;
       if (custom.dotColor != null) dotColor = custom.dotColor;
       else if (datum) dotColor = 0xf59e0b;
-      else if (colormap) dotColor = signedColor(signedV, heatRef);
       else dotColor = isOut ? 0x475569 : 0x94a3b8;
       const dotR = custom.dotSize ?? (datum ? baseDot * 1.5 : (isOut ? baseDot : baseDot * 0.62));
       const dot = new THREE.Mesh(
@@ -543,26 +534,21 @@ function handleFile(file) {
 // ==================== 事件绑定 ====================
 document.getElementById('reAnalyzeBtn').addEventListener('click', analyze);
 document.getElementById('usePerPointTol').addEventListener('change', analyze);
-['showX','showY','showZ','showNominal','showAxes','showLabels','showDevLabels','vectorScale','nameFontSize','devFontSize','dotSize','showAllNames','colormapMode','surfaceHeatMode'].forEach(id => {
+['showX','showY','showZ','showNominal','showAxes','showLabels','showDevLabels','vectorScale','nameFontSize','devFontSize','dotSize','showAllNames','surfaceHeatMode'].forEach(id => {
   const el = document.getElementById(id);
   if (!el) return;
   el.addEventListener('change', render);
   el.addEventListener('input', render);
 });
 
-// ==================== 视口渲染按钮（与左侧显示控制双向同步） ====================
+// ==================== 视口表面云图按钮（与左侧显示控制双向同步） ====================
 function syncHeatButtons() {
-  const cm = document.getElementById('colormapMode');
   const sf = document.getElementById('surfaceHeatMode');
-  const b1 = document.getElementById('heatBtnColormap');
   const b2 = document.getElementById('heatBtnSurface');
-  if (cm && b1) b1.classList.toggle('active', cm.checked);
   if (sf && b2) b2.classList.toggle('active', sf.checked);
 }
 function bindHeatButtons() {
-  const cm = document.getElementById('colormapMode');
   const sf = document.getElementById('surfaceHeatMode');
-  const b1 = document.getElementById('heatBtnColormap');
   const b2 = document.getElementById('heatBtnSurface');
   const flip = (chk, btn) => {
     if (!chk || !btn) return;
@@ -572,7 +558,7 @@ function bindHeatButtons() {
       syncHeatButtons();
     });
   };
-  flip(cm, b1); flip(sf, b2);
+  flip(sf, b2);
   syncHeatButtons();
 }
 
