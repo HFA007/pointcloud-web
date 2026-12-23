@@ -39,6 +39,8 @@ function renderDatumList() {
     });
     datumList.appendChild(row);
   });
+  const badge = document.getElementById('datumCountBadge');
+  if (badge) badge.textContent = `已选 ${datumNames.size} 点`;
 }
 
 function toggleDatum(name, on) {
