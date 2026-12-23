@@ -397,7 +397,7 @@ function handleFile(file) {
         showMsg('未能识别到有效测点数据，请检查Excel格式', 'error');
         return;
       }
-      datumNames.clear();
+      if (window.__clearDatum) window.__clearDatum();
       currentPoints = points;
       analyze();
       statusText.textContent = `已导入 ${points.length} 个测点（来自 ${file.name}）`;
@@ -424,6 +424,20 @@ document.getElementById('usePerPointTol').addEventListener('change', analyze);
 });
 
 // ==================== 点位调整仿真（逐点填写，独立于夹具分析） ====================
+// 定位点在仿真表中以徽标标注层级与方向（只读标注），修正量仍三轴可填，不锁定方向
+function datumTag(name) {
+  if (typeof isDatum !== 'function' || !isDatum(name)) return '';
+  const role = typeof getDatumRole === 'function' ? getDatumRole(name) : null;
+  const axes = typeof getDatumAxes === 'function' ? getDatumAxes(name).join('') : '';
+  const map = {
+    primary: ['主', 'bg-amber-100 text-amber-700'],
+    secondary: ['副', 'bg-emerald-100 text-emerald-700'],
+    tertiary: ['余', 'bg-slate-100 text-slate-600']
+  };
+  const t = map[role] || ['定', 'bg-slate-100 text-slate-600'];
+  return `<span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded ${t[1]} text-[10px] font-medium">${t[0]}·${axes}</span>`;
+}
+
 // 渲染逐点修正量表：每行一个测点 + 独立的 X/Y/Z 修正量输入
 function renderSimPointList() {
   const box = document.getElementById('simPointList');
@@ -448,7 +462,7 @@ function renderSimPointList() {
     const row = document.createElement('div');
     row.className = 'flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-slate-50';
     row.innerHTML = `
-      <span class="flex-1 truncate text-xs text-slate-700" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+      <span class="flex-1 flex items-center gap-1 text-xs text-slate-700" title="${escapeHtml(p.name)}"><span class="truncate">${escapeHtml(p.name)}</span>${datumTag(p.name)}</span>
       <input data-axis="x" type="number" step="0.05" value="${a.x}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} X修正量">
       <input data-axis="y" type="number" step="0.05" value="${a.y}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Y修正量">
       <input data-axis="z" type="number" step="0.05" value="${a.z}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Z修正量">`;
