@@ -196,7 +196,7 @@
       <h2 class="text-sm font-bold text-slate-700 mb-2 flex items-center gap-2">
         <span class="w-1 h-4 bg-emerald-500 rounded-full"></span>点位调整仿真
       </h2>
-      <p class="tol-note mb-2">独立估算：在下方逐个点填写 X/Y/Z 修正量（mm），该点残余 = 原偏差 − 修正量；不模拟整体平移、旋转对齐与回弹变形。定位点右侧 X/Y/Z 芯片可直接点选切换约束方向，与上方夹具分析面板同步；修正量三轴仍可填写、不锁定方向。夹具整体偏置请以上方「定位点与夹具分析」结果为准。</p>
+      <p class="tol-note mb-2">刚体联动估算：在定位点上填写各约束方向补偿量（mm），系统据此反推整体平移与绕主定位基准轴的转角，其余测点按几何杠杆（含三角函数）联动更新残余；不模拟回弹/弹性变形。方向芯片可点选切换，与上方夹具分析面板同步。夹具整体偏置仍以上方「定位点与夹具分析」为准。</p>
       <div class="flex items-center gap-2 mb-2">
         <label class="flex items-center gap-1 text-xs text-slate-600 whitespace-nowrap">
           <input type="checkbox" id="simOnlyOut" class="w-4 h-4 accent-emerald-600">仅超差点
@@ -204,13 +204,15 @@
         <input id="simKeyword" type="text" placeholder="按名称筛选…"
           class="flex-1 px-2 py-1.5 rounded-lg border border-slate-200 text-xs outline-none focus:border-blue-400">
       </div>
+      <div class="text-[11px] font-medium text-slate-500 mb-1">定位点补偿（驱动刚体运动）</div>
+      <div id="simDatumList" class="space-y-1 max-h-[160px] overflow-y-auto pr-1 mb-3"></div>
       <div class="flex items-center gap-2 px-2 mb-1 text-[11px] text-slate-500">
-        <span class="flex-1">测点</span>
-        <span class="w-12 text-center text-red-600">ΔX</span>
-        <span class="w-12 text-center text-green-600">ΔY</span>
-        <span class="w-12 text-center text-blue-600">ΔZ</span>
+        <span class="flex-1">测点（联动结果）</span>
+        <span class="font-mono w-20 text-right">模长 前→后</span>
+        <span class="font-mono w-[120px] text-right">调整后 X/Y/Z</span>
+        <span class="w-12 text-center">状态</span>
       </div>
-      <div id="simPointList" class="space-y-1 max-h-[240px] overflow-y-auto pr-1 mb-3"></div>
+      <div id="simResultList" class="space-y-1 max-h-[220px] overflow-y-auto pr-1 mb-3"></div>
       <div class="flex gap-2">
         <button id="simulateBtn" class="flex-1 px-3 py-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-sm font-medium shadow hover:shadow-lg transition">
           仿真调整
@@ -381,11 +383,11 @@
   </main>
 </div>
 
-<script src="core1.js?v=20261223g"></script>
-<script src="core2.js?v=20261223g"></script>
-<script src="viz.js?v=20261223g"></script>
-<script src="fixture.js?v=20261223g"></script>
-<script src="auth.js?v=20261223g"></script>
+<script src="core1.js?v=20261223h"></script>
+<script src="core2.js?v=20261223h"></script>
+<script src="viz.js?v=20261223h"></script>
+<script src="fixture.js?v=20261223h"></script>
+<script src="auth.js?v=20261223h"></script>
 <script>
 // 左右分隔条拖拽：调节左侧面板宽度
 (function () {
