@@ -424,7 +424,8 @@ document.getElementById('usePerPointTol').addEventListener('change', analyze);
 });
 
 // ==================== 点位调整仿真（逐点填写，独立于夹具分析） ====================
-// 定位点在仿真表中以徽标标注层级与方向（只读标注），修正量仍三轴可填，不锁定方向
+// 定位点在仿真表中以方向芯片标注层级与方向，可直接点选切换；修正量三轴仍可填，不锁定方向。
+// 方向/层级定义与夹具面板共享同一份 datumMap，改动双向同步。
 function datumTag(name) {
   if (typeof isDatum !== 'function' || !isDatum(name)) return '';
   const role = typeof getDatumRole === 'function' ? getDatumRole(name) : null;
@@ -436,6 +437,24 @@ function datumTag(name) {
   };
   const t = map[role] || ['定', 'bg-slate-100 text-slate-600'];
   return `<span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded ${t[1]} text-[10px] font-medium">${t[0]}·${axes}</span>`;
+}
+
+function roleChipOnClass(role) {
+  if (role === 'primary') return 'bg-amber-100 text-amber-700 border-amber-300';
+  if (role === 'secondary') return 'bg-emerald-100 text-emerald-700 border-emerald-300';
+  return 'bg-slate-100 text-slate-600 border-slate-300';
+}
+
+// 仿真行内定位点方向芯片：当前约束方向高亮，点选即切换（主定位多选、副/余单选）
+function simAxisChips(name) {
+  if (typeof isDatum !== 'function' || !isDatum(name)) return '';
+  const role = typeof getDatumRole === 'function' ? getDatumRole(name) : null;
+  const axes = typeof getDatumAxes === 'function' ? getDatumAxes(name) : [];
+  return ['X', 'Y', 'Z'].map(a => {
+    const on = axes.includes(a);
+    const cls = on ? roleChipOnClass(role) : 'bg-white text-slate-400 border-slate-200';
+    return `<button type="button" class="sim-axis-chip ml-0.5 inline-flex items-center justify-center w-4 h-4 rounded border text-[9px] font-medium ${cls}" data-name="${escapeHtml(name)}" data-axis="${a}" title="切换 ${a} 向约束">${a}</button>`;
+  }).join('');
 }
 
 // 渲染逐点修正量表：每行一个测点 + 独立的 X/Y/Z 修正量输入
@@ -462,7 +481,7 @@ function renderSimPointList() {
     const row = document.createElement('div');
     row.className = 'flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-slate-50';
     row.innerHTML = `
-      <span class="flex-1 flex items-center gap-1 text-xs text-slate-700" title="${escapeHtml(p.name)}"><span class="truncate">${escapeHtml(p.name)}</span>${datumTag(p.name)}</span>
+      <span class="flex-1 flex items-center gap-1 text-xs text-slate-700" title="${escapeHtml(p.name)}"><span class="truncate">${escapeHtml(p.name)}</span><span class="flex items-center">${simAxisChips(p.name)}</span></span>
       <input data-axis="x" type="number" step="0.05" value="${a.x}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} X修正量">
       <input data-axis="y" type="number" step="0.05" value="${a.y}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Y修正量">
       <input data-axis="z" type="number" step="0.05" value="${a.z}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Z修正量">`;
@@ -473,6 +492,15 @@ function renderSimPointList() {
         if (!simAdj[p.name]) simAdj[p.name] = { x: 0, y: 0, z: 0 };
         simAdj[p.name][axis] = val;
         if (simState.active) { render(); runSimulation(); }
+      });
+    });
+    row.querySelectorAll('.sim-axis-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        if (typeof window.__toggleDatumAxis === 'function') {
+          window.__toggleDatumAxis(chip.dataset.name, chip.dataset.axis);
+        }
+        renderSimPointList();
+        render();
       });
     });
     box.appendChild(row);
@@ -550,6 +578,9 @@ document.getElementById('filterReset').addEventListener('click', () => {
   document.getElementById('filterStatus').value = 'all';
   applyFilter();
 });
+
+// 夹具面板改方向/层级/勾选时，同步刷新仿真表的定位芯片（3D 高亮由 render() 处理）
+window.__onDatumChanged = renderSimPointList;
 
 // 页面加载完成后自动分析
 window.addEventListener('load', () => {
