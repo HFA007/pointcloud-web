@@ -1,18 +1,54 @@
 // ==================== 定位点与夹具对齐分析（纯前端，无后端） ====================
-// 定位点（基准/定位销/压紧点）在页面手动勾选；基于定位点质心做整体平移对齐，
-// 计算对齐前最大偏差、对齐后残余、收敛度、矢量同向度，并按 X/Y/Z 分轴统计，
-// 最后给出规则性调整方向建议。不含宿主握手、不回写模型上下文。
+// 定位点分三层设置：
+//   ① 主定位 primary：最多 2 个，方向可组合多选（如 XZ），至少 1 个方向；
+//   ② 副定位 secondary：单一方向（如 Z），数量不限；
+//   ③ 其余副定位 tertiary：单一方向（如 Y），同方向可多处。
+// 基准偏置按方向分组平均：某方向偏置 = 约束该方向的定位点偏差取平均；未被任何定位约束的方向不补偿。
+// 不含宿主握手、不回写模型上下文。
 
-const datumNames = new Set();
+const MAX_PRIMARY = 2;
+const ROLE_LABEL = { primary: '主定位', secondary: '副定位', tertiary: '其余副' };
+const ROLE_ROLES = ['primary', 'secondary', 'tertiary'];
+
+// datumMap: name -> { role: 'primary'|'secondary'|'tertiary', axes: ['X'|'Y'|'Z'] }
+const datumMap = {};
 
 function isDatum(name) {
-  return datumNames.has(name);
+  return Object.prototype.hasOwnProperty.call(datumMap, name);
+}
+function getDatumRole(name) {
+  return datumMap[name] ? datumMap[name].role : null;
+}
+function getDatumAxes(name) {
+  return datumMap[name] ? datumMap[name].axes.slice() : [];
+}
+function primaryCount() {
+  return Object.values(datumMap).filter(d => d.role === 'primary').length;
 }
 
 const datumList = document.getElementById('datumList');
 const analyzeFixtureBtn = document.getElementById('analyzeFixtureBtn');
 const clearDatumBtn = document.getElementById('clearDatumBtn');
 const fixtureResult = document.getElementById('fixtureResult');
+
+// 取偏差绝对值最大的轴，作为新定位点的默认方向
+function largestAxis(p) {
+  const arr = [['X', Math.abs(p.dx || 0)], ['Y', Math.abs(p.dy || 0)], ['Z', Math.abs(p.dz || 0)]];
+  arr.sort((a, b) => b[1] - a[1]);
+  return arr[0][0];
+}
+
+function addDatum(name, pt) {
+  if (!Object.prototype.hasOwnProperty.call(datumMap, name)) {
+    datumMap[name] = { role: 'secondary', axes: [largestAxis(pt)] };
+  }
+}
+function removeDatum(name) {
+  delete datumMap[name];
+}
+function clearDatumAll() {
+  Object.keys(datumMap).forEach(k => delete datumMap[k]);
+}
 
 // 渲染定位点勾选列表（基于全集 dataPoints，不受筛选条件影响）
 function renderDatumList() {
@@ -22,36 +58,124 @@ function renderDatumList() {
     datumList.innerHTML = '<div class="text-slate-400">暂无可选测点，请先导入 Excel</div>';
     return;
   }
+
   dataPoints.forEach(pt => {
-    const checked = datumNames.has(pt.name);
+    const entry = datumMap[pt.name];
+    const checked = !!entry;
     const row = document.createElement('div');
-    row.className = 'flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-pointer hover:bg-slate-50' + (checked ? ' bg-amber-50/60' : '');
+    row.className = 'rounded-lg px-2 py-1.5 hover:bg-slate-50' + (checked ? ' bg-amber-50/60' : '');
+
     const dev = `${pt.dx >= 0 ? '+' : ''}${pt.dx.toFixed(2)} / ${pt.dy >= 0 ? '+' : ''}${pt.dy.toFixed(2)} / ${pt.dz >= 0 ? '+' : ''}${pt.dz.toFixed(2)}`;
-    row.innerHTML = `
+
+    // 第一行：勾选框 + 名称 + 偏差
+    const head = document.createElement('div');
+    head.className = 'flex items-center gap-2';
+    head.innerHTML = `
       <input type="checkbox" ${checked ? 'checked' : ''} class="w-4 h-4 accent-amber-500" aria-label="定位点 ${escapeHtml(pt.name)}">
       <label class="flex-1 text-slate-700 truncate">${escapeHtml(pt.name)}</label>
       <span class="font-mono text-[11px] text-slate-500">${dev}</span>`;
-    const box = row.querySelector('input');
-    row.addEventListener('click', (e) => {
-      // 点在勾选框上时浏览器已切换状态，不再二次翻转；点在文字/行上才手动切换
-      if (e.target !== box) box.checked = !box.checked;
-      toggleDatum(pt.name, box.checked);
+
+    const box = head.querySelector('input');
+
+    // 第二行：层级选择 + 方向选择（未勾选时禁用）
+    const ctrl = document.createElement('div');
+    ctrl.className = 'flex items-center gap-2 mt-1 ml-6 flex-wrap';
+
+    const roleSel = document.createElement('select');
+    roleSel.className = 'px-1.5 py-1 rounded border border-slate-200 text-[11px] outline-none bg-white';
+    roleSel.innerHTML = ROLE_ROLES.map(r => `<option value="${r}">${ROLE_LABEL[r]}</option>`).join('');
+    roleSel.disabled = !checked;
+    if (entry) roleSel.value = entry.role;
+
+    const axisWrap = document.createElement('div');
+    axisWrap.className = 'flex items-center gap-2 text-[11px] text-slate-600';
+
+    function renderAxisControls() {
+      if (!entry) { axisWrap.innerHTML = ''; return; }
+      const multi = entry.role === 'primary';
+      axisWrap.innerHTML = '';
+      ['X', 'Y', 'Z'].forEach(a => {
+        const lab = document.createElement('label');
+        lab.className = 'flex items-center gap-1 cursor-pointer';
+        const on = entry.axes.includes(a);
+        if (multi) {
+          lab.innerHTML = `<input type="checkbox" value="${a}" ${on ? 'checked' : ''} class="w-3.5 h-3.5 accent-amber-500"> ${a}`;
+          const cb = lab.querySelector('input');
+          cb.addEventListener('change', () => {
+            if (cb.checked) {
+              if (!entry.axes.includes(a)) entry.axes.push(a);
+            } else {
+              // 主定位至少保留 1 个方向
+              if (entry.axes.length <= 1) { cb.checked = true; return; }
+              entry.axes = entry.axes.filter(x => x !== a);
+            }
+          });
+        } else {
+          lab.innerHTML = `<input type="radio" name="axis-${pt.name}" value="${a}" ${on ? 'checked' : ''} class="w-3.5 h-3.5 accent-amber-500"> ${a}`;
+          const rd = lab.querySelector('input');
+          rd.addEventListener('change', () => { entry.axes = [a]; });
+        }
+        axisWrap.appendChild(lab);
+      });
+    }
+    renderAxisControls();
+
+    roleSel.addEventListener('change', () => {
+      const next = roleSel.value;
+      if (next === 'primary') {
+        // 主定位上限 2 个
+        const isSelf = entry.role === 'primary';
+        if (!isSelf && primaryCount() >= MAX_PRIMARY) {
+          roleSel.value = entry.role;
+          flashBadge(`主定位最多 ${MAX_PRIMARY} 个，请先减少主定位`);
+          return;
+        }
+      }
+      entry.role = next;
+      // 非主定位收敛为单选
+      if (next !== 'primary') {
+        const keep = entry.axes[0] || largestAxis(pt);
+        entry.axes = [keep];
+      } else if (entry.axes.length === 0) {
+        entry.axes = [largestAxis(pt)];
+      }
+      renderDatumList();
+      render();
     });
+
+    box.addEventListener('change', () => {
+      if (box.checked) {
+        addDatum(pt.name, pt);
+      } else {
+        removeDatum(pt.name);
+      }
+      renderDatumList();
+      render();
+    });
+
+    ctrl.appendChild(roleSel);
+    ctrl.appendChild(axisWrap);
+    row.appendChild(head);
+    row.appendChild(ctrl);
     datumList.appendChild(row);
   });
+
   const badge = document.getElementById('datumCountBadge');
-  if (badge) badge.textContent = `已选 ${datumNames.size} 点`;
+  if (badge) badge.textContent = `主 ${primaryCount()}/${MAX_PRIMARY} · 副 ${Object.values(datumMap).filter(d => d.role !== 'primary').length} 点`;
 }
 
-function toggleDatum(name, on) {
-  if (on) datumNames.add(name); else datumNames.delete(name);
-  renderDatumList();
-  render(); // 刷新 3D 高亮
+function flashBadge(msg) {
+  const badge = document.getElementById('datumCountBadge');
+  if (!badge) return;
+  const old = badge.textContent;
+  badge.textContent = msg;
+  badge.className = 'ml-auto text-[11px] font-normal text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full';
+  setTimeout(() => { badge.textContent = old; badge.className = 'ml-auto text-[11px] font-normal text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full'; }, 1800);
 }
 
 if (clearDatumBtn) {
   clearDatumBtn.addEventListener('click', () => {
-    datumNames.clear();
+    clearDatumAll();
     renderDatumList();
     render();
   });
@@ -70,21 +194,44 @@ function groupKind(name) {
   return '其他';
 }
 
+// 校验定位约束合规性，返回分组与问题清单
+function validateDatums(pts) {
+  const issues = [];
+  const entries = Object.entries(datumMap).map(([name, d]) => {
+    const pt = pts.find(p => p.name === name);
+    return { name, role: d.role, axes: d.axes.slice(), pt };
+  }).filter(e => e.pt);
+
+  const primaries = entries.filter(e => e.role === 'primary');
+  const secondaries = entries.filter(e => e.role === 'secondary');
+  const tertiaries = entries.filter(e => e.role === 'tertiary');
+
+  if (primaries.length > MAX_PRIMARY) issues.push(`主定位 ${primaries.length} 个，超过上限 ${MAX_PRIMARY} 个`);
+  primaries.forEach(e => { if (e.axes.length === 0) issues.push(`主定位 ${e.name} 未指定定位方向`); });
+  [...secondaries, ...tertiaries].forEach(e => {
+    if (e.axes.length !== 1) issues.push(`${ROLE_LABEL[e.role]} ${e.name} 方向应为单一方向`);
+  });
+
+  return { entries, primaries, secondaries, tertiaries, issues };
+}
+
 // ==================== 基准对齐与偏差分析 ====================
 function analyzeFixture() {
   const pts = dataPoints;
   if (!pts.length) return { text: '暂无测点，请先导入 Excel。', structured: null, advice: [] };
 
-  const datum = pts.filter(p => datumNames.has(p.name));
+  const v = validateDatums(pts);
+  const datum = v.entries;
 
-  // 定位点质心偏移：实测质心 - 名义质心（基准整体偏置）
+  // 基准偏置：按方向分组平均。某方向偏置 = 约束该方向的定位点偏差平均；未约束方向为 0。
   const t = { x: 0, y: 0, z: 0 };
-  if (datum.length) {
-    datum.forEach(p => { t.x += p.mx - p.nx; t.y += p.my - p.ny; t.z += p.mz - p.nz; });
-    t.x /= datum.length; t.y /= datum.length; t.z /= datum.length;
-  }
+  ['X', 'Y', 'Z'].forEach(k => {
+    const key = k.toLowerCase();
+    const g = datum.filter(e => e.axes.includes(k));
+    if (g.length) t[key] = g.reduce((s, e) => s + e.pt['d' + key], 0) / g.length;
+  });
 
-  // 逐点：原始偏差 d；平移对齐后残余 r = d - t
+  // 逐点：原始偏差 d；平移对齐后残余 r = d - t（仅补偿被约束方向）
   const residual = pts.map(p => {
     const dx = p.mx - p.nx, dy = p.my - p.ny, dz = p.mz - p.nz;
     const rx = dx - t.x, ry = dy - t.y, rz = dz - t.z;
@@ -99,13 +246,13 @@ function analyzeFixture() {
     Z: { count: 0, sum: 0, pos: 0, neg: 0, maxName: '', maxValue: 0, maxAbs: 0, list: [] }
   };
   pts.forEach(p => {
-    [['X', p.dx, p.outX], ['Y', p.dy, p.outY], ['Z', p.dz, p.outZ]].forEach(([k, v, o]) => {
+    [['X', p.dx, p.outX], ['Y', p.dy, p.outY], ['Z', p.dz, p.outZ]].forEach(([k, v2, o]) => {
       if (!o) return;
       const a = axis[k];
-      a.count++; a.sum += v;
-      if (v > 0) a.pos++; else if (v < 0) a.neg++;
-      if (Math.abs(v) > a.maxAbs) { a.maxName = p.name; a.maxValue = v; a.maxAbs = Math.abs(v); }
-      a.list.push({ name: p.name, value: v });
+      a.count++; a.sum += v2;
+      if (v2 > 0) a.pos++; else if (v2 < 0) a.neg++;
+      if (Math.abs(v2) > a.maxAbs) { a.maxName = p.name; a.maxValue = v2; a.maxAbs = Math.abs(v2); }
+      a.list.push({ name: p.name, value: v2 });
     });
   });
   ['X', 'Y', 'Z'].forEach(k => axis[k].list.sort((a, b) => Math.abs(b.value) - Math.abs(a.value)));
@@ -127,9 +274,9 @@ function analyzeFixture() {
   const afterMax = Math.max(...residual.map(r => r.after), 0);
   const convergence = beforeMax > 1e-9 ? 1 - afterMax / beforeMax : 0;
 
-  const datumResidual = datum.map(p => {
-    const rx = (p.mx - p.nx) - t.x, ry = (p.my - p.ny) - t.y, rz = (p.mz - p.nz) - t.z;
-    return { name: p.name, dx: p.mx - p.nx, dy: p.my - p.ny, dz: p.mz - p.nz, after: Math.hypot(rx, ry, rz) };
+  const datumResidual = datum.map(e => {
+    const rx = e.pt.dx - t.x, ry = e.pt.dy - t.y, rz = e.pt.dz - t.z;
+    return { name: e.name, role: e.role, axes: e.axes, dx: e.pt.dx, dy: e.pt.dy, dz: e.pt.dz, after: Math.hypot(rx, ry, rz) };
   });
   const weak = datumResidual.filter(d => d.after > 0.5);
 
@@ -146,19 +293,31 @@ function analyzeFixture() {
     return { name: p.name, len, axes, n: axes.length, dx: p.dx, dy: p.dy, dz: p.dz };
   });
 
+  // 副/其余副按方向分组展示（同方向可多处）
+  function groupByAxis(list) {
+    return ['X', 'Y', 'Z'].map(a => ({ axis: a, pts: list.filter(e => e.axes.includes(a)).map(e => e.name) }))
+      .filter(x => x.pts.length);
+  }
+  const secondaryGroups = groupByAxis(v.secondaries);
+  const tertiaryGroups = groupByAxis(v.tertiaries);
+
   // 规则建议
   const advice = [];
   if (!datum.length) {
-    advice.push('尚未勾选定位点，当前仅为原始偏差统计；勾选基准/定位销/压紧点后可做基准对齐。');
+    advice.push('尚未勾选定位点，当前仅为原始偏差统计；勾选主/副定位后可做基准对齐。');
   } else {
-    const axisShift = [['X', t.x], ['Y', t.y], ['Z', t.z]].filter(([, v]) => Math.abs(v) > 0.1);
+    const axisShift = [['X', t.x], ['Y', t.y], ['Z', t.z]].filter(([, val]) => Math.abs(val) > 0.1);
     if (axisShift.length) {
-      axisShift.forEach(([k, v]) => advice.push(`定位点 ${k} 向整体${v >= 0 ? '正' : '负'}偏 ${Math.abs(v).toFixed(3)}：优先检查 ${k} 向定位销/挡块/支撑是否松动、磨损或偏置。`));
+      axisShift.forEach(([k, val]) => advice.push(`定位点 ${k} 向整体${val >= 0 ? '正' : '负'}偏 ${Math.abs(val).toFixed(3)}：优先检查 ${k} 向定位销/挡块/支撑是否松动、磨损或偏置。`));
     } else {
       advice.push('定位点各向偏置都很小，基准基本到位；超差点更可能来自工件本体或型面，而非夹具整体平移。');
     }
     if (convergence > 0.3) advice.push(`对齐后最大残余由 ${beforeMax.toFixed(3)} 收敛到 ${afterMax.toFixed(3)}，同向度 ${coherence.toFixed(2)}，多数偏差来自基准偏置而非本体超差。`);
     if (weak.length) advice.push(`定位点 ${weak.map(w => w.name).join('、')} 对齐后残余仍偏大（>0.5），需复核该基准是否松动或测量状态是否稳定。`);
+    // 同方向多点：提示为平均分配
+    [...secondaryGroups, ...tertiaryGroups].forEach(g => {
+      if (g.pts.length > 1) advice.push(`${g.axis} 方向有 ${g.pts.length} 个定位点（${g.pts.join('、')}），该方向偏置已按这 ${g.pts.length} 点偏差平均分配。`);
+    });
   }
   ['X', 'Y', 'Z'].forEach(k => {
     const a = axis[k];
@@ -167,7 +326,6 @@ function analyzeFixture() {
   });
 
   // ==================== 分轴规律研判 + 全局规律 + 超差点清单 ====================
-  // 单轴规律：同向正偏 / 同向负偏 / 正负混杂
   function axisLeanOf(a) {
     if (!a.count) return 'none';
     if (a.pos >= a.count * 0.7) return 'pos';
@@ -189,7 +347,6 @@ function analyzeFixture() {
     return `${k} 向：超差 ${a.count} 点，平均 ${avg >= 0 ? '+' : ''}${avg.toFixed(3)}，${leanText}；${detail}。最偏 ${a.maxName}（${a.maxValue >= 0 ? '+' : ''}${a.maxValue.toFixed(3)}）。`;
   });
 
-  // 全局规律：综合分轴倾向、矢量同向度、收敛度
   const leanCount = ['X', 'Y', 'Z'].filter(k => axisLeanOf(axis[k]) !== 'mixed').length;
   let globalPattern;
   if (convergence > 0.3 && coherence >= 0.5) {
@@ -204,7 +361,7 @@ function analyzeFixture() {
 
   const globalVerdict = [];
   if (!datum.length) {
-    globalVerdict.push('未勾选定位点：以下为原始偏差分布，无法判断基准偏置；勾选基准/定位销/压紧点后可评估整体对齐。');
+    globalVerdict.push('未勾选定位点：以下为原始偏差分布，无法判断基准偏置；勾选主/副定位后可评估整体对齐。');
   } else {
     if (weak.length) {
       globalVerdict.push(`基准状态：定位点 ${weak.map(w => w.name).join('、')} 对齐后残余仍 >0.5，基准本身可能松动、磨损或测量不稳，先复核；基准修稳前，对齐结论仅供参考。`);
@@ -216,6 +373,18 @@ function analyzeFixture() {
       globalVerdict.push(`对齐后残余未下降（收敛度 ${(convergence * 100).toFixed(1)}%），整体平移解释不了这批超差，重点在工件本体、型面回弹与局部压紧。`);
     }
   }
+
+  // 定位约束分层清单
+  const datumLines = [];
+  datumLines.push(`主定位 ${v.primaries.length}/${MAX_PRIMARY}：` +
+    (v.primaries.length ? v.primaries.map(e => `${e.name}（${e.axes.join('')}）`).join('、') : '未设置'));
+  if (v.secondaries.length) {
+    datumLines.push('副定位 ' + secondaryGroups.map(g => `${g.axis}：${g.pts.join('、')}`).join('；'));
+  }
+  if (v.tertiaries.length) {
+    datumLines.push('其余副 ' + tertiaryGroups.map(g => `${g.axis}：${g.pts.join('、')}`).join('；'));
+  }
+  if (v.issues.length) datumLines.push('⚠ ' + v.issues.join('；'));
 
   // 末尾清单：按轴分组，组内 |偏差| 降序，列出全部超差点
   const listLines = ['X', 'Y', 'Z'].map(k => {
@@ -244,17 +413,20 @@ function analyzeFixture() {
     residual: { beforeMax, afterMax, convergence, points: residual },
     vector: { avgLen: meanLen, meanDir: dMean, coherence },
     axisSummary: axis,
-    axisNarratives, globalVerdict, listLines,
+    axisNarratives, globalVerdict, listLines, datumLines,
     verdict, advice,
     text: lines.join('\n')
   };
-  return { text: lines.join('\n'), structured, advice, verdict, axisNarratives, globalVerdict, listLines };
+  return { text: lines.join('\n'), structured, advice, verdict, axisNarratives, globalVerdict, listLines, datumLines };
 }
 
-// 渲染结果区：分轴规律 → 全局研判 → 基础统计 → 超差点清单 → 建议
+// 渲染结果区：定位约束 → 分轴规律 → 全局研判 → 基础统计 → 超差清单 → 建议
 function renderFixtureResult(result) {
   if (!fixtureResult) return;
   const parts = [];
+  if (result.datumLines && result.datumLines.length) {
+    parts.push('【定位约束】\n' + result.datumLines.map(a => '· ' + a).join('\n'));
+  }
   if (result.axisNarratives && result.axisNarratives.length) {
     parts.push('【分轴规律】\n' + result.axisNarratives.map(a => '· ' + a).join('\n'));
   }
@@ -278,5 +450,6 @@ if (analyzeFixtureBtn) {
   });
 }
 
-// 供 analyze() 完成后刷新勾选列表
+// 供 analyze() 完成后刷新勾选列表；供其他模块清空定位
 window.__refreshDatum = renderDatumList;
+window.__clearDatum = clearDatumAll;
