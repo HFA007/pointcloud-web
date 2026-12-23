@@ -191,27 +191,26 @@
 
     <div class="divider"></div>
 
-    <!-- 孔位调整仿真 -->
+    <!-- 孔位 / 点位调整仿真（独立功能，不依赖上方夹具勾选） -->
     <section class="glass-card rounded-2xl p-4 shadow-sm">
       <h2 class="text-sm font-bold text-slate-700 mb-2 flex items-center gap-2">
-        <span class="w-1 h-4 bg-emerald-500 rounded-full"></span>孔位调整仿真
+        <span class="w-1 h-4 bg-emerald-500 rounded-full"></span>点位调整仿真
       </h2>
-      <p class="tol-note mb-2">定位点在上方「定位点与夹具分析」面板勾选；输入整体平移补偿量（mm），估算调整后各点残余偏差。定位点偏置仅作方向参考，仿真按刚体平移估算，不含旋转对齐与回弹变形。</p>
-      <div id="simDatumStatus" class="mb-3 flex items-center justify-between gap-2 rounded-lg bg-emerald-50/60 border border-emerald-100 px-3 py-2 text-xs"></div>
-      <div class="grid grid-cols-3 gap-2 mb-3">
-        <div>
-          <label class="block text-[11px] text-slate-500 mb-1">ΔX（mm）</label>
-          <input id="simAdjX" type="number" value="0" step="0.05" class="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm outline-none text-center">
-        </div>
-        <div>
-          <label class="block text-[11px] text-slate-500 mb-1">ΔY（mm）</label>
-          <input id="simAdjY" type="number" value="0" step="0.05" class="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm outline-none text-center">
-        </div>
-        <div>
-          <label class="block text-[11px] text-slate-500 mb-1">ΔZ（mm）</label>
-          <input id="simAdjZ" type="number" value="0" step="0.05" class="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-sm outline-none text-center">
-        </div>
+      <p class="tol-note mb-2">独立估算：在下方逐个点填写 X/Y/Z 修正量（mm），该点残余 = 原偏差 − 修正量；不模拟整体平移、旋转对齐与回弹变形。夹具整体偏置请以上方「定位点与夹具分析」结果为准。</p>
+      <div class="flex items-center gap-2 mb-2">
+        <label class="flex items-center gap-1 text-xs text-slate-600 whitespace-nowrap">
+          <input type="checkbox" id="simOnlyOut" class="w-4 h-4 accent-emerald-600">仅超差点
+        </label>
+        <input id="simKeyword" type="text" placeholder="按名称筛选…"
+          class="flex-1 px-2 py-1.5 rounded-lg border border-slate-200 text-xs outline-none focus:border-blue-400">
       </div>
+      <div class="flex items-center gap-2 px-2 mb-1 text-[11px] text-slate-500">
+        <span class="flex-1">测点</span>
+        <span class="w-12 text-center text-red-600">ΔX</span>
+        <span class="w-12 text-center text-green-600">ΔY</span>
+        <span class="w-12 text-center text-blue-600">ΔZ</span>
+      </div>
+      <div id="simPointList" class="space-y-1 max-h-[240px] overflow-y-auto pr-1 mb-3"></div>
       <div class="flex gap-2">
         <button id="simulateBtn" class="flex-1 px-3 py-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-sm font-medium shadow hover:shadow-lg transition">
           仿真调整
@@ -360,6 +359,7 @@
       </div>
     </div>
 
+
     <!-- 图例 -->
     <div class="absolute bottom-4 left-4 glass-card rounded-xl px-4 py-3 shadow-sm">
       <div class="text-xs font-semibold text-slate-700 mb-2">车身坐标系 (BCS)</div>
@@ -378,11 +378,11 @@
   </main>
 </div>
 
-<script src="core1.js?v=20261223d"></script>
-<script src="core2.js?v=20261223d"></script>
-<script src="viz.js?v=20261223d"></script>
-<script src="fixture.js?v=20261223d"></script>
-<script src="auth.js?v=20261223d"></script>
+<script src="core1.js?v=20261223e"></script>
+<script src="core2.js?v=20261223e"></script>
+<script src="viz.js?v=20261223e"></script>
+<script src="fixture.js?v=20261223e"></script>
+<script src="auth.js?v=20261223e"></script>
 </body>
 </html>
 <!-- （注：内容由AI生成） -->
