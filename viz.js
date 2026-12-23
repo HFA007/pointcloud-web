@@ -1,6 +1,62 @@
 // ==================== 分析与渲染 ====================
 let dataPoints = [];
 
+// ==================== 孔位调整仿真状态 ====================
+// 以左侧勾选的定位点组为基准，叠加一个整体平移补偿量 (simState.dx/dy/dz)，
+// 重算各点残余偏差；仅做刚体平移估算，不做旋转对齐，也不模拟工件回弹/变形。
+const simState = { active: false, dx: 0, dy: 0, dz: 0 };
+
+// 当前勾选定位点组的原始偏差质心（基准整体偏置）；未勾选时为 0
+function simBaseOffset() {
+  const base = { x: 0, y: 0, z: 0, n: 0 };
+  dataPoints.forEach(p => {
+    if (typeof isDatum === 'function' && isDatum(p.name)) {
+      base.x += p.dx; base.y += p.dy; base.z += p.dz; base.n++;
+    }
+  });
+  if (base.n) { base.x /= base.n; base.y /= base.n; base.z /= base.n; }
+  return base;
+}
+
+// 取某点在当前仿真状态下的残余偏差；非仿真态即原始偏差。
+// 补偿量直接作用于原始偏差：r' = d − Δ（基准质心偏置仅作参考显示，不自动扣除）。
+function effectiveResidual(p) {
+  if (!simState.active) return { x: p.dx, y: p.dy, z: p.dz };
+  return {
+    x: p.dx - simState.dx,
+    y: p.dy - simState.dy,
+    z: p.dz - simState.dz
+  };
+}
+
+// 仿真态下按残余判定各轴是否超差
+function effectiveOut(p, r) {
+  return {
+    X: Math.abs(r.x) > p.tx,
+    Y: Math.abs(r.y) > p.ty,
+    Z: Math.abs(r.z) > p.tz
+  };
+}
+
+// 热力色阶：偏差模长 0 → 绿，0.8 → 黄，1.6 → 橙，≥2.5 → 红（ref 上限 mm）
+function heatColor(len, ref) {
+  const t = Math.min(1, Math.max(0, len / (ref || 2.5)));
+  const stops = [
+    [0.00, new THREE.Color(0x22c55e)],
+    [0.33, new THREE.Color(0xfacc15)],
+    [0.66, new THREE.Color(0xf97316)],
+    [1.00, new THREE.Color(0xef4444)]
+  ];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i], [t1, c1] = stops[i + 1];
+    if (t >= t0 && t <= t1) {
+      const k = (t - t0) / (t1 - t0);
+      return c0.clone().lerp(c1, k).getHex();
+    }
+  }
+  return stops[stops.length - 1][1].getHex();
+}
+
 // 判断是否为曲面点（P 系列，如 P 1、P12）；其余归为特征元素
 function isSurfacePoint(name) {
   return /^P\s*\d+/.test(String(name).trim());
@@ -73,6 +129,7 @@ function analyze() {
   
   initAxesAndGrid(dataCenter, span);
   updateCamera();
+  simState.active = false;
   render();
   updateStats();
   if (window.__refreshDatum) window.__refreshDatum();
@@ -108,15 +165,25 @@ function render() {
   if (gridHelper) gridHelper.visible = axesVisible;
   if (axesGroup) axesGroup.visible = axesVisible;
 
+  const colormap = !!(document.getElementById('colormapMode') && document.getElementById('colormapMode').checked);
+  const heatRef = 2.5;
+
   filteredPoints.forEach(pt => {
     const nVec = new THREE.Vector3(pt.nx, pt.ny, pt.nz);
-    const isOut = pt.outX || pt.outY || pt.outZ;
+    const r = effectiveResidual(pt);
+    const eo = effectiveOut(pt, r);
+    const isOut = simState.active ? (eo.X || eo.Y || eo.Z) : (pt.outX || pt.outY || pt.outZ);
+    const resLen = Math.hypot(r.x, r.y, r.z);
     const custom = pt.custom || {};
     const vecScale = parseFloat(document.getElementById('vectorScale').value);
+    const datum = isDatum(pt.name);
 
     if (showNominal) {
-      const datum = isDatum(pt.name);
-      const dotColor = custom.dotColor ?? (datum ? 0xf59e0b : (isOut ? 0x475569 : 0x94a3b8));
+      let dotColor;
+      if (custom.dotColor != null) dotColor = custom.dotColor;
+      else if (datum) dotColor = 0xf59e0b;
+      else if (colormap) dotColor = heatColor(resLen, heatRef);
+      else dotColor = isOut ? 0x475569 : 0x94a3b8;
       const dotR = custom.dotSize ?? (datum ? baseDot * 1.5 : (isOut ? baseDot : baseDot * 0.62));
       const dot = new THREE.Mesh(
         new THREE.SphereGeometry(dotR, 12, 10),
@@ -130,32 +197,32 @@ function render() {
     // 收集所有超差矢量末端点，找到最远的位置放名称（正好在箭头末端，不额外偏移）
     const ends = [];
     if (isOut) {
-      if (showX && pt.outX) {
-        const end = new THREE.Vector3(pt.nx + pt.dx * vecScale, pt.ny, pt.nz);
+      if (showX && eo.X) {
+        const end = new THREE.Vector3(pt.nx + r.x * vecScale, pt.ny, pt.nz);
         ends.push(end);
         vizGroup.add(createArrow(nVec, end, 0xef4444));
         if (showDevLabels) {
-          const lab = makeTextSprite(pt.dx.toFixed(2), '#dc2626', 'rgba(254,226,226,0.95)', devFont);
+          const lab = makeTextSprite(r.x.toFixed(2), '#dc2626', 'rgba(254,226,226,0.95)', devFont);
           lab.position.copy(end).add(new THREE.Vector3(0, 8, 0));
           vizGroup.add(lab);
         }
       }
-      if (showY && pt.outY) {
-        const end = new THREE.Vector3(pt.nx, pt.ny + pt.dy * vecScale, pt.nz);
+      if (showY && eo.Y) {
+        const end = new THREE.Vector3(pt.nx, pt.ny + r.y * vecScale, pt.nz);
         ends.push(end);
         vizGroup.add(createArrow(nVec, end, 0x22c55e));
         if (showDevLabels) {
-          const lab = makeTextSprite(pt.dy.toFixed(2), '#16a34a', 'rgba(220,252,231,0.95)', devFont);
+          const lab = makeTextSprite(r.y.toFixed(2), '#16a34a', 'rgba(220,252,231,0.95)', devFont);
           lab.position.copy(end).add(new THREE.Vector3(0, 8, 0));
           vizGroup.add(lab);
         }
       }
-      if (showZ && pt.outZ) {
-        const end = new THREE.Vector3(pt.nx, pt.ny, pt.nz + pt.dz * vecScale);
+      if (showZ && eo.Z) {
+        const end = new THREE.Vector3(pt.nx, pt.ny, pt.nz + r.z * vecScale);
         ends.push(end);
         vizGroup.add(createArrow(nVec, end, 0x3b82f6));
         if (showDevLabels) {
-          const lab = makeTextSprite(pt.dz.toFixed(2), '#2563eb', 'rgba(219,234,254,0.95)', devFont);
+          const lab = makeTextSprite(r.z.toFixed(2), '#2563eb', 'rgba(219,234,254,0.95)', devFont);
           lab.position.copy(end).add(new THREE.Vector3(0, 8, 0));
           vizGroup.add(lab);
         }
@@ -383,10 +450,76 @@ function handleFile(file) {
 // ==================== 事件绑定 ====================
 document.getElementById('reAnalyzeBtn').addEventListener('click', analyze);
 document.getElementById('usePerPointTol').addEventListener('change', analyze);
-['showX','showY','showZ','showNominal','showAxes','showLabels','showDevLabels','vectorScale','nameFontSize','devFontSize','dotSize','showAllNames'].forEach(id => {
-  document.getElementById(id).addEventListener('change', render);
-  document.getElementById(id).addEventListener('input', render);
+['showX','showY','showZ','showNominal','showAxes','showLabels','showDevLabels','vectorScale','nameFontSize','devFontSize','dotSize','showAllNames','colormapMode'].forEach(id => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('change', render);
+  el.addEventListener('input', render);
 });
+
+// ==================== 孔位调整仿真 ====================
+function readSimInputs() {
+  return {
+    dx: parseFloat(document.getElementById('simAdjX').value) || 0,
+    dy: parseFloat(document.getElementById('simAdjY').value) || 0,
+    dz: parseFloat(document.getElementById('simAdjZ').value) || 0
+  };
+}
+
+function runSimulation() {
+  if (!dataPoints.length) return;
+  const adj = readSimInputs();
+  simState.dx = adj.dx; simState.dy = adj.dy; simState.dz = adj.dz;
+  simState.active = true;
+  const b = simBaseOffset();
+
+  let beforeOut = 0, afterOut = 0, beforeMax = 0, afterMax = 0;
+  const cured = [], still = [];
+  dataPoints.forEach(p => {
+    const rawOut = p.outX || p.outY || p.outZ;
+    const r = {
+      x: p.dx - adj.dx,
+      y: p.dy - adj.dy,
+      z: p.dz - adj.dz
+    };
+    const afterOut = Math.abs(r.x) > p.tx || Math.abs(r.y) > p.ty || Math.abs(r.z) > p.tz;
+    const rawLen = Math.hypot(p.dx, p.dy, p.dz);
+    const afterLen = Math.hypot(r.x, r.y, r.z);
+    if (rawOut) beforeOut++;
+    if (afterOut) afterOut++;
+    beforeMax = Math.max(beforeMax, rawLen);
+    afterMax = Math.max(afterMax, afterLen);
+    if (rawOut && !afterOut) cured.push(p.name);
+    if (afterOut) still.push({ name: p.name, len: afterLen });
+  });
+  still.sort((a, b) => b.len - a.len);
+
+  const res = document.getElementById('simResult');
+  if (!res) return;
+  const lines = [];
+  lines.push(`定位点组参考偏置：${b.n ? `勾选 ${b.n} 个，当前 X ${b.x.toFixed(3)}、Y ${b.y.toFixed(3)}、Z ${b.z.toFixed(3)}（补偿方向取其反方向）` : '未勾选定位点，无参考偏置'}`);
+  lines.push(`补偿量：ΔX ${adj.dx >= 0 ? '+' : ''}${adj.dx.toFixed(3)}、ΔY ${adj.dy >= 0 ? '+' : ''}${adj.dy.toFixed(3)}、ΔZ ${adj.dz >= 0 ? '+' : ''}${adj.dz.toFixed(3)}（mm，整体平移修正）`);
+  lines.push(`超差点：调整前 ${beforeOut} → 调整后 ${afterOut}`);
+  lines.push(`最大偏差模长：调整前 ${beforeMax.toFixed(3)} → 调整后 ${afterMax.toFixed(3)}`);
+  if (cured.length) lines.push(`转为合格（${cured.length}）：${cured.join('、')}`);
+  if (still.length) lines.push(`仍超差（${still.length}，按模长）：${still.slice(0, 12).map(s => `${s.name} ${s.len.toFixed(3)}`).join('、')}${still.length > 12 ? ' 等' : ''}`);
+  res.textContent = lines.join('\n');
+  render();
+}
+
+function resetSimulation() {
+  simState.active = false;
+  simState.dx = simState.dy = simState.dz = 0;
+  const res = document.getElementById('simResult');
+  if (res) res.textContent = '';
+  ['simAdjX', 'simAdjY', 'simAdjZ'].forEach(id => { const el = document.getElementById(id); if (el) el.value = '0'; });
+  render();
+}
+
+const simulateBtn = document.getElementById('simulateBtn');
+const resetSimBtn = document.getElementById('resetSimBtn');
+if (simulateBtn) simulateBtn.addEventListener('click', runSimulation);
+if (resetSimBtn) resetSimBtn.addEventListener('click', resetSimulation);
 
 // 筛选条件变化 → 重新渲染并刷新统计/清单
 function applyFilter() {
