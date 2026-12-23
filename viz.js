@@ -1,31 +1,19 @@
 // ==================== 分析与渲染 ====================
 let dataPoints = [];
 
-// ==================== 孔位调整仿真状态 ====================
-// 以左侧勾选的定位点组为基准，叠加一个整体平移补偿量 (simState.dx/dy/dz)，
-// 重算各点残余偏差；仅做刚体平移估算，不做旋转对齐，也不模拟工件回弹/变形。
-const simState = { active: false, dx: 0, dy: 0, dz: 0 };
-
-// 当前勾选定位点组的原始偏差质心（基准整体偏置）；未勾选时为 0
-function simBaseOffset() {
-  const base = { x: 0, y: 0, z: 0, n: 0 };
-  dataPoints.forEach(p => {
-    if (typeof isDatum === 'function' && isDatum(p.name)) {
-      base.x += p.dx; base.y += p.dy; base.z += p.dz; base.n++;
-    }
-  });
-  if (base.n) { base.x /= base.n; base.y /= base.n; base.z /= base.n; }
-  return base;
-}
+// ==================== 点位调整仿真状态（独立功能，不依赖上方夹具勾选） ====================
+// 逐点填写 X/Y/Z 修正量（simAdj[name] = {x,y,z}），重算该点残余偏差：
+// r' = d − a；仅做点对点扣减估算，不做整体平移、旋转对齐，也不模拟工件回弹/变形。
+const simState = { active: false };
+const simAdj = {};
 
 // 取某点在当前仿真状态下的残余偏差；非仿真态即原始偏差。
-// 补偿量直接作用于原始偏差：r' = d − Δ（基准质心偏置仅作参考显示，不自动扣除）。
 function effectiveResidual(p) {
-  if (!simState.active) return { x: p.dx, y: p.dy, z: p.dz };
+  const a = simState.active ? (simAdj[p.name] || { x: 0, y: 0, z: 0 }) : { x: 0, y: 0, z: 0 };
   return {
-    x: p.dx - simState.dx,
-    y: p.dy - simState.dy,
-    z: p.dz - simState.dz
+    x: p.dx - a.x,
+    y: p.dy - a.y,
+    z: p.dz - a.z
   };
 }
 
@@ -111,8 +99,10 @@ function analyze() {
   initAxesAndGrid(dataCenter, span);
   updateCamera();
   simState.active = false;
+  for (const k of Object.keys(simAdj)) delete simAdj[k];
   render();
   updateStats();
+  renderSimPointList();
   if (window.__refreshDatum) window.__refreshDatum();
 }
 
@@ -433,48 +423,79 @@ document.getElementById('usePerPointTol').addEventListener('change', analyze);
   el.addEventListener('input', render);
 });
 
-// ==================== 孔位调整仿真 ====================
-function readSimInputs() {
-  return {
-    dx: parseFloat(document.getElementById('simAdjX').value) || 0,
-    dy: parseFloat(document.getElementById('simAdjY').value) || 0,
-    dz: parseFloat(document.getElementById('simAdjZ').value) || 0
-  };
+// ==================== 点位调整仿真（逐点填写，独立于夹具分析） ====================
+// 渲染逐点修正量表：每行一个测点 + 独立的 X/Y/Z 修正量输入
+function renderSimPointList() {
+  const box = document.getElementById('simPointList');
+  if (!box) return;
+  const onlyOut = document.getElementById('simOnlyOut') ? document.getElementById('simOnlyOut').checked : false;
+  const kwEl = document.getElementById('simKeyword');
+  const kw = kwEl ? kwEl.value.trim().toLowerCase() : '';
+  box.innerHTML = '';
+
+  const list = dataPoints.filter(p => {
+    if (onlyOut && !(p.outX || p.outY || p.outZ)) return false;
+    if (kw && !p.name.toLowerCase().includes(kw)) return false;
+    return true;
+  });
+  if (!list.length) {
+    box.innerHTML = '<div class="text-slate-400 text-xs px-2">无匹配测点</div>';
+    return;
+  }
+
+  list.forEach(p => {
+    const a = simAdj[p.name] || { x: 0, y: 0, z: 0 };
+    const row = document.createElement('div');
+    row.className = 'flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-slate-50';
+    row.innerHTML = `
+      <span class="flex-1 truncate text-xs text-slate-700" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+      <input data-axis="x" type="number" step="0.05" value="${a.x}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} X修正量">
+      <input data-axis="y" type="number" step="0.05" value="${a.y}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Y修正量">
+      <input data-axis="z" type="number" step="0.05" value="${a.z}" class="w-12 px-1 py-1 rounded border border-slate-200 text-xs text-center outline-none focus:border-blue-400" aria-label="${escapeHtml(p.name)} Z修正量">`;
+    row.querySelectorAll('input').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const axis = inp.dataset.axis;
+        const val = parseFloat(inp.value) || 0;
+        if (!simAdj[p.name]) simAdj[p.name] = { x: 0, y: 0, z: 0 };
+        simAdj[p.name][axis] = val;
+        if (simState.active) { render(); runSimulation(); }
+      });
+    });
+    box.appendChild(row);
+  });
 }
 
 function runSimulation() {
   if (!dataPoints.length) return;
-  const adj = readSimInputs();
-  simState.dx = adj.dx; simState.dy = adj.dy; simState.dz = adj.dz;
   simState.active = true;
-  const b = simBaseOffset();
 
   let beforeOut = 0, afterOut = 0, beforeMax = 0, afterMax = 0;
   const cured = [], still = [];
   dataPoints.forEach(p => {
+    const a = simAdj[p.name] || { x: 0, y: 0, z: 0 };
+    const r = { x: p.dx - a.x, y: p.dy - a.y, z: p.dz - a.z };
     const rawOut = p.outX || p.outY || p.outZ;
-    const r = {
-      x: p.dx - adj.dx,
-      y: p.dy - adj.dy,
-      z: p.dz - adj.dz
-    };
-    const afterOut = Math.abs(r.x) > p.tx || Math.abs(r.y) > p.ty || Math.abs(r.z) > p.tz;
+    const willOut = Math.abs(r.x) > p.tx || Math.abs(r.y) > p.ty || Math.abs(r.z) > p.tz;
     const rawLen = Math.hypot(p.dx, p.dy, p.dz);
     const afterLen = Math.hypot(r.x, r.y, r.z);
     if (rawOut) beforeOut++;
-    if (afterOut) afterOut++;
+    if (willOut) afterOut++;
     beforeMax = Math.max(beforeMax, rawLen);
     afterMax = Math.max(afterMax, afterLen);
-    if (rawOut && !afterOut) cured.push(p.name);
-    if (afterOut) still.push({ name: p.name, len: afterLen });
+    if (rawOut && !willOut) cured.push(p.name);
+    if (willOut) still.push({ name: p.name, len: afterLen });
   });
   still.sort((a, b) => b.len - a.len);
+
+  const filled = Object.keys(simAdj).filter(n => {
+    const v = simAdj[n];
+    return Math.abs(v.x) > 1e-9 || Math.abs(v.y) > 1e-9 || Math.abs(v.z) > 1e-9;
+  }).length;
 
   const res = document.getElementById('simResult');
   if (!res) return;
   const lines = [];
-  lines.push(`定位点组参考偏置：${b.n ? `勾选 ${b.n} 个，当前 X ${b.x.toFixed(3)}、Y ${b.y.toFixed(3)}、Z ${b.z.toFixed(3)}（补偿方向取其反方向）` : '未勾选定位点，无参考偏置'}`);
-  lines.push(`补偿量：ΔX ${adj.dx >= 0 ? '+' : ''}${adj.dx.toFixed(3)}、ΔY ${adj.dy >= 0 ? '+' : ''}${adj.dy.toFixed(3)}、ΔZ ${adj.dz >= 0 ? '+' : ''}${adj.dz.toFixed(3)}（mm，整体平移修正）`);
+  lines.push(`已填写 ${filled} 个点的修正量（mm，逐点扣减残余；不做整体平移、旋转对齐与回弹变形模拟）。`);
   lines.push(`超差点：调整前 ${beforeOut} → 调整后 ${afterOut}`);
   lines.push(`最大偏差模长：调整前 ${beforeMax.toFixed(3)} → 调整后 ${afterMax.toFixed(3)}`);
   if (cured.length) lines.push(`转为合格（${cured.length}）：${cured.join('、')}`);
@@ -485,10 +506,10 @@ function runSimulation() {
 
 function resetSimulation() {
   simState.active = false;
-  simState.dx = simState.dy = simState.dz = 0;
+  for (const k of Object.keys(simAdj)) delete simAdj[k];
   const res = document.getElementById('simResult');
   if (res) res.textContent = '';
-  ['simAdjX', 'simAdjY', 'simAdjZ'].forEach(id => { const el = document.getElementById(id); if (el) el.value = '0'; });
+  renderSimPointList();
   render();
 }
 
@@ -496,6 +517,10 @@ const simulateBtn = document.getElementById('simulateBtn');
 const resetSimBtn = document.getElementById('resetSimBtn');
 if (simulateBtn) simulateBtn.addEventListener('click', runSimulation);
 if (resetSimBtn) resetSimBtn.addEventListener('click', resetSimulation);
+const simOnlyOut = document.getElementById('simOnlyOut');
+if (simOnlyOut) simOnlyOut.addEventListener('change', renderSimPointList);
+const simKeyword = document.getElementById('simKeyword');
+if (simKeyword) simKeyword.addEventListener('input', renderSimPointList);
 
 // 筛选条件变化 → 重新渲染并刷新统计/清单
 function applyFilter() {
