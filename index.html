@@ -198,7 +198,8 @@
       <h2 class="text-sm font-bold text-slate-700 mb-2 flex items-center gap-2">
         <span class="w-1 h-4 bg-emerald-500 rounded-full"></span>孔位调整仿真
       </h2>
-      <p class="tol-note mb-3">以左侧勾选的定位点组为基准，输入整体平移补偿量（mm），估算调整后各点残余偏差。仅做刚体平移估算，不含旋转对齐与回弹变形模拟。</p>
+      <p class="tol-note mb-2">定位点在上方「定位点与夹具分析」面板勾选；输入整体平移补偿量（mm），估算调整后各点残余偏差。定位点偏置仅作方向参考，仿真按刚体平移估算，不含旋转对齐与回弹变形。</p>
+      <div id="simDatumStatus" class="mb-3 flex items-center justify-between gap-2 rounded-lg bg-emerald-50/60 border border-emerald-100 px-3 py-2 text-xs"></div>
       <div class="grid grid-cols-3 gap-2 mb-3">
         <div>
           <label class="block text-[11px] text-slate-500 mb-1">ΔX（mm）</label>
@@ -370,6 +371,8 @@
       </div>
     </div>
 
+
+
     <!-- 渲染切换按钮（与左侧显示控制双向同步） -->
     <div class="absolute top-16 left-4 flex gap-2">
       <button id="heatBtnColormap" class="heat-btn glass-card rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm">🎨 偏差彩图</button>
@@ -399,11 +402,11 @@
   </main>
 </div>
 
-<script src="core1.js?v=20261223"></script>
-<script src="core2.js?v=20261223"></script>
-<script src="viz.js?v=20261223"></script>
-<script src="fixture.js?v=20261223"></script>
-<script src="auth.js?v=20261223"></script>
+<script src="core1.js?v=20261223b"></script>
+<script src="core2.js?v=20261223b"></script>
+<script src="viz.js?v=20261223b"></script>
+<script src="fixture.js?v=20261223b"></script>
+<script src="auth.js?v=20261223b"></script>
 </body>
 </html>
 <!-- （注：内容由AI生成） -->
