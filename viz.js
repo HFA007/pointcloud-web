@@ -38,110 +38,6 @@ function effectiveOut(p, r) {
   };
 }
 
-// 双向热力色阶：范围 -6 ~ +6（ref 上限 mm）。
-// 负偏 → 蓝，接近 0 → 绿，正偏 → 红；超出 ±6 钳制到端色。
-function signedColor(v, ref) {
-  const R = ref || 6;
-  const t = Math.min(1, Math.max(-1, v / R));
-  const stops = [
-    [-1.00, new THREE.Color(0x2563eb)],
-    [-0.50, new THREE.Color(0x93c5fd)],
-    [0.00, new THREE.Color(0x22c55e)],
-    [0.50, new THREE.Color(0xfb923c)],
-    [1.00, new THREE.Color(0xdc2626)]
-  ];
-  if (t <= stops[0][0]) return stops[0][1].getHex();
-  for (let i = 0; i < stops.length - 1; i++) {
-    const [t0, c0] = stops[i], [t1, c1] = stops[i + 1];
-    if (t >= t0 && t <= t1) {
-      const k = (t - t0) / (t1 - t0);
-      return c0.clone().lerp(c1, k).getHex();
-    }
-  }
-  return stops[stops.length - 1][1].getHex();
-}
-
-// 取测点当前有效残余偏差中绝对值最大那一轴的带符号值（云图着色标量）
-function pointScalar(p) {
-  const r = effectiveResidual(p);
-  const comps = [r.x, r.y, r.z];
-  const absComps = comps.map(Math.abs);
-  return comps[absComps.indexOf(Math.max(...absComps))];
-}
-
-// 测点间距参考（最近邻距离均值），用于判断顶点是否落在测点覆盖范围内
-function sampleSpacing(samples) {
-  if (samples.length < 2) return 20;
-  let sum = 0, n = 0;
-  for (let i = 0; i < samples.length; i++) {
-    let best = Infinity;
-    for (let j = 0; j < samples.length; j++) {
-      if (i === j) continue;
-      const dx = samples[i].pos.x - samples[j].pos.x;
-      const dy = samples[i].pos.y - samples[j].pos.y;
-      const dz = samples[i].pos.z - samples[j].pos.z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < best) best = d2;
-    }
-    sum += Math.sqrt(best); n++;
-  }
-  return sum / n;
-}
-
-// 模型表面偏差云图：把测点偏差 IDW 插值到模型网格顶点，按 ±6 双向色阶上色。
-// 与矢量箭头、点标记彩图相互独立，仅用于观察整件形变；无模型或测点覆盖范围外不着色。
-function updateSurfaceHeatMap() {
-  clearHeatModel();
-  const sw = document.getElementById('surfaceHeatMode');
-  const enabled = !!(sw && sw.checked);
-  if (!enabled || !loadedModel || !dataPoints.length) return;
-
-  const samples = dataPoints.map(p => ({
-    pos: new THREE.Vector3(p.nx, p.ny, p.nz),
-    v: pointScalar(p)
-  }));
-  const d0 = sampleSpacing(samples);
-  const coverThr = Math.max(d0 * 2.2, 5);
-  const neutral = new THREE.Color(0xcbd5e1);
-
-  loadedModel.updateMatrixWorld(true);
-  const clone = loadedModel.clone(true);
-  const tmp = new THREE.Vector3();
-  const ref = 6;
-
-  clone.traverse(mesh => {
-    if (!mesh.isMesh) return;
-    const geo = mesh.geometry.clone();
-    const pos = geo.attributes.position;
-    if (!pos) return;
-    const colors = new Float32Array(pos.count * 3);
-    const m = mesh.matrixWorld;
-    for (let i = 0; i < pos.count; i++) {
-      tmp.fromBufferAttribute(pos, i).applyMatrix4(m);
-      let wsum = 0, vsum = 0, best = Infinity;
-      for (const s of samples) {
-        const dx = tmp.x - s.pos.x, dy = tmp.y - s.pos.y, dz = tmp.z - s.pos.z;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < best) best = d2;
-        const w = 1 / (d2 + 1e-4);
-        wsum += w; vsum += w * s.v;
-      }
-      let col;
-      if (Math.sqrt(best) > coverThr) col = neutral;
-      else col = new THREE.Color(signedColor(vsum / wsum, ref));
-      colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b;
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    mesh.geometry = geo;
-    mesh.material = new THREE.MeshPhongMaterial({
-      vertexColors: true, shininess: 20,
-      transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false
-    });
-    mesh.renderOrder = 2;
-  });
-  heatGroup.add(clone);
-}
-
 // 判断是否为曲面点（P 系列，如 P 1、P12）；其余归为特征元素
 function isSurfacePoint(name) {
   return /^P\s*\d+/.test(String(name).trim());
@@ -319,9 +215,6 @@ function render() {
       vizGroup.add(nameLab);
     }
   });
-
-  updateSurfaceHeatMap();
-  syncHeatButtons();
 }
 
 function updateStats() {
@@ -454,7 +347,6 @@ function finishModel(root, name) {
   modelControls.classList.remove('hidden');
   document.getElementById('showModel').checked = true;
   showModelInfo(`✓ 已载入 ${name}（${meshCount} 个网格 / 约 ${triCount.toLocaleString()} 三角面）`, 'ok');
-  updateSurfaceHeatMap();
 }
 
 document.getElementById('showModel').addEventListener('change', e => {
@@ -534,33 +426,12 @@ function handleFile(file) {
 // ==================== 事件绑定 ====================
 document.getElementById('reAnalyzeBtn').addEventListener('click', analyze);
 document.getElementById('usePerPointTol').addEventListener('change', analyze);
-['showX','showY','showZ','showNominal','showAxes','showLabels','showDevLabels','vectorScale','nameFontSize','devFontSize','dotSize','showAllNames','surfaceHeatMode'].forEach(id => {
+['showX','showY','showZ','showNominal','showAxes','showLabels','showDevLabels','vectorScale','nameFontSize','devFontSize','dotSize','showAllNames'].forEach(id => {
   const el = document.getElementById(id);
   if (!el) return;
   el.addEventListener('change', render);
   el.addEventListener('input', render);
 });
-
-// ==================== 视口表面云图按钮（与左侧显示控制双向同步） ====================
-function syncHeatButtons() {
-  const sf = document.getElementById('surfaceHeatMode');
-  const b2 = document.getElementById('heatBtnSurface');
-  if (sf && b2) b2.classList.toggle('active', sf.checked);
-}
-function bindHeatButtons() {
-  const sf = document.getElementById('surfaceHeatMode');
-  const b2 = document.getElementById('heatBtnSurface');
-  const flip = (chk, btn) => {
-    if (!chk || !btn) return;
-    btn.addEventListener('click', () => {
-      chk.checked = !chk.checked;
-      chk.dispatchEvent(new Event('change'));
-      syncHeatButtons();
-    });
-  };
-  flip(sf, b2);
-  syncHeatButtons();
-}
 
 // ==================== 孔位调整仿真 ====================
 function readSimInputs() {
@@ -644,5 +515,4 @@ document.getElementById('filterReset').addEventListener('click', () => {
 // 页面加载完成后自动分析
 window.addEventListener('load', () => {
   analyze();
-  bindHeatButtons();
 });
