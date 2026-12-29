@@ -20,7 +20,7 @@
   .upload-zone:hover, .upload-zone.dragover { border-color: #3b82f6; background: #eff6ff; }
   #authGate { transition: opacity .25s ease; }
   #authGate.gate-hidden { opacity: 0; pointer-events: none; }
-  /* 全屏纯净模式：隐藏所有面板、提示、图例与汉字，仅保留模型与矢量箭头 */
+  /* 全屏模式：隐藏面板、提示、图例与按钮文字；3D 内模型、箭头、测点名称与偏差数值保留 */
   body.fs-plain header,
   body.fs-plain #sidePanel,
   body.fs-plain #sideDrag,
@@ -401,11 +401,11 @@
   </main>
 </div>
 
-<script src="core1.js?v=20261223i"></script>
-<script src="core2.js?v=20261223i"></script>
-<script src="viz.js?v=20261223i"></script>
-<script src="fixture.js?v=20261223i"></script>
-<script src="auth.js?v=20261223i"></script>
+<script src="core1.js?v=20261229a"></script>
+<script src="core2.js?v=20261229a"></script>
+<script src="viz.js?v=20261229a"></script>
+<script src="fixture.js?v=20261229a"></script>
+<script src="auth.js?v=20261229a"></script>
 <script>
 // 左右分隔条拖拽：调节左侧面板宽度
 (function () {
@@ -444,7 +444,7 @@
 </script>
 
 <script>
-// 全屏纯净模式：进入全屏后隐藏所有面板、提示、图例与 3D 文字标签，仅保留模型与矢量箭头
+// 全屏模式：隐藏面板、提示、图例与按钮文字；3D 模型、箭头、测点名称与偏差数值保留
 (function () {
   const fsBtn = document.getElementById('fullscreenBtn');
   if (!fsBtn) return;
