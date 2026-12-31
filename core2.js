@@ -79,7 +79,7 @@ let camOffset = new THREE.Vector3(0, 1, 0.08).normalize(); // 相机相对注视
 let panOffset = new THREE.Vector3(0,0,0);
 let dataCenter = new THREE.Vector3(0,0,0);
 let viewFlipped = false;       // false: Y 指向屏幕外（前视）; true: Y 指向屏幕里（后视）
-let rightDownPos = null;       // 右键按下位置，用于区分单击与拖拽平移
+let midDownPos = null;       // 中键按下位置，用于区分单击翻转；右键仅做平移
 
 const UP = new THREE.Vector3(0,0,1);
 const ROT_SPEED = 0.005;       // 弧度/像素
@@ -127,21 +127,24 @@ viewport.addEventListener('pointerdown', e => {
   if (e.button === 0) isDragging = true;
   if (e.button === 2) {
     isPanning = true;
-    rightDownPos = {x: e.clientX, y: e.clientY};
+  }
+  if (e.button === 1) {
+    e.preventDefault();
+    midDownPos = {x: e.clientX, y: e.clientY};
   }
   prevMouse = {x: e.clientX, y: e.clientY};
 });
 
 function endPointer(e) {
-  if (e.button === 2 && rightDownPos) {
-    const dx = e.clientX - rightDownPos.x;
-    const dy = e.clientY - rightDownPos.y;
-    // 位移很小判定为右键单击：切换 Y 向朝向（前视 ↔ 后视）
+  if (e.button === 1 && midDownPos) {
+    const dx = e.clientX - midDownPos.x;
+    const dy = e.clientY - midDownPos.y;
+    // 位移很小判定为中键单击：切换 Y 向朝向（前视 ↔ 后视）
     if (Math.sqrt(dx*dx + dy*dy) < 4) {
       viewFlipped = !viewFlipped;
       applyFrontView();
     }
-    rightDownPos = null;
+    midDownPos = null;
   }
   isDragging = false;
   isPanning = false;
@@ -171,9 +174,11 @@ viewport.addEventListener('wheel', e => {
   updateCamera();
 }, {passive: false});
 viewport.addEventListener('contextmenu', e => e.preventDefault());
+// 中键按下时阻止浏览器默认自动滚动，交由单击翻转逻辑处理
+viewport.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
 
 // 重置视图按钮：Z 正向上，X 正朝左，Y 正指向屏幕外（正前视图）
-// 提示：在视口内右键单击可在前视/后视之间切换 Y 向
+// 提示：在视口内中键（滚轮）单击可在前视/后视之间切换 Y 向；右键仅用于拖拽平移
 document.getElementById('resetView').addEventListener('click', () => {
   panOffset.set(0,0,0);
   viewFlipped = false;
@@ -374,7 +379,7 @@ function pickPoint(cx, cy) {
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  return String(s).replace(/[&<>'"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
 function ensureMenu() {
