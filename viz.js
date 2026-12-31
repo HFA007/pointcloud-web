@@ -223,9 +223,9 @@ function render() {
   const showLabels = document.getElementById('showLabels').checked;
   const showDevLabels = document.getElementById('showDevLabels').checked;
   const axesVisible = document.getElementById('showAxes').checked;
-  const nameFont = parseInt(document.getElementById('nameFontSize').value, 10) || 48;
-  const devFont = parseInt(document.getElementById('devFontSize').value, 10) || 24;
-  const baseDot = parseFloat(document.getElementById('dotSize').value) || 4;
+  const nameFont = parseInt(document.getElementById('nameFontSize').value, 10) || 100;
+  const devFont = parseInt(document.getElementById('devFontSize').value, 10) || 100;
+  const baseDot = parseFloat(document.getElementById('dotSize').value) || 10;
   const showAllNames = document.getElementById('showAllNames').checked;
   document.getElementById('nameFontVal').textContent = nameFont;
   document.getElementById('devFontVal').textContent = devFont;
